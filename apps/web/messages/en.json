@@ -97,6 +97,7 @@
   "label_to": "To",
   "label_tokens": "Tokens",
   "label_usd_per_request": "USD per request",
+  "label_user": "User",
   "label_version": "Version",
   "label_when": "When",
 
@@ -559,6 +560,7 @@
   "requests_chip_key": "API key: {name}",
   "requests_chip_model": "Model: {name}",
   "requests_chip_outcome": "Outcome: {name}",
+  "requests_chip_user": "User: {name}",
   "requests_connections_empty": "No connections in this range.",
   "requests_detail_kept": "Detail is kept for 7 days.",
   "requests_duration": "Duration",
@@ -576,6 +578,7 @@
   "requests_input_tokens": "Input tokens",
   "requests_invalid_range": "Enter a valid from and to.",
   "requests_kept": "{from} – {to}. Event rows are kept for 7 days.",
+  "requests_ledger_amount": "Internal amount",
   "requests_loading": "Loading requests…",
   "requests_loading_one": "Loading request…",
   "requests_loading_stats": "Loading statistics…",
@@ -585,6 +588,7 @@
   "requests_models_empty": "No models in this range.",
   "requests_none": "(none)",
   "requests_non_stream": "Non-stream",
+  "requests_no_user": "No user",
   "requests_no_attempts": "No attempts recorded.",
   "requests_no_payload_body": "This request has no request or response body on disk.",
   "requests_no_payload_title": "No payload stored",
@@ -612,6 +616,7 @@
   "requests_upstream": "upstream {model}",
   "requests_upstream_model": "Upstream model",
   "requests_usage_source": "Usage source",
+  "requests_usd_value": "{amount} USD",
   "requests_views": "Request views",
   "count_attempts": [
     {

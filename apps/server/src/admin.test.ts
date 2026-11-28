@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
 import { redactSource, type ListedPlugin } from "@viateai/plugin-manager";
 import type { ProviderHandler } from "@viateai/sdk";
 import type { PluginOperator } from "./admin.js";
 import { buildApp, type App } from "./app.js";
-import { AdminStore } from "./store.js";
+import { AdminStore, type RequestLogRecord } from "./store.js";
 
 const ORIGIN = "http://localhost:80";
 const HOST = "localhost:80";
@@ -425,6 +426,374 @@ describe("admin API", () => {
       url: "/api/admin/requests?endpoint=not-an-endpoint",
     });
     assert.equal(endpoint.statusCode, 400);
+  });
+
+  it("filters requests by user and sums only usage debits for the matched logs", async () => {
+    const session = await login(app, "correct-horse");
+    const ada = store.createUser({ email: "ada-ledger@example.com", name: "Ada Ledger", password: "password1" });
+    const bob = store.createUser({ email: "bob-ledger@example.com", name: "Bob Ledger", password: "password1" });
+    store.grantUsd(ada.id, "50.00", "opening grant");
+    store.grantUsd(bob.id, "20.00", "opening grant");
+    const range = "from=2026-09-15T00:00:00.000Z&to=2026-09-15T02:00:00.000Z";
+    insertLog(store, {
+      id: "ledger-ada-alpha",
+      startedAt: "2026-09-15T00:10:00.000Z",
+      userId: ada.id,
+      requestModel: "ledger-alpha",
+      connectionId: "conn-a",
+      providerId: "prov-a",
+      apiKeyId: "key-a",
+      endpoint: "chat.completions",
+      outcome: "success",
+      status: 200,
+      inputTokens: 1000,
+      outputTokens: 100,
+      cacheReadTokens: 3,
+      cacheWriteTokens: 1,
+    });
+    insertLog(store, {
+      id: "ledger-ada-beta",
+      startedAt: "2026-09-15T00:40:00.000Z",
+      userId: ada.id,
+      requestModel: "ledger-beta",
+      connectionId: "conn-b",
+      providerId: "prov-b",
+      apiKeyId: "key-b",
+      endpoint: "embeddings",
+      outcome: "upstream_error",
+      status: 502,
+      inputTokens: 2,
+      outputTokens: 0,
+    });
+    insertLog(store, {
+      id: "ledger-bob",
+      startedAt: "2026-09-15T01:00:00.000Z",
+      userId: bob.id,
+      requestModel: "ledger-alpha",
+      connectionId: "conn-a",
+      providerId: "prov-a",
+      apiKeyId: "key-a",
+      endpoint: "chat.completions",
+      outcome: "success",
+      status: 200,
+      inputTokens: 2_000_000,
+      outputTokens: 0,
+    });
+    insertLog(store, {
+      id: "ledger-none",
+      startedAt: "2026-09-15T01:10:00.000Z",
+      userId: null,
+      requestModel: "ledger-alpha",
+      connectionId: "conn-a",
+      providerId: "prov-a",
+      apiKeyId: null,
+      endpoint: "chat.completions",
+      outcome: "aborted",
+      status: 499,
+      inputTokens: 7,
+      outputTokens: 8,
+    });
+    insertLog(store, {
+      id: "ledger-ada-late",
+      startedAt: "2026-09-15T03:00:00.000Z",
+      userId: ada.id,
+      requestModel: "ledger-alpha",
+      connectionId: "conn-a",
+      providerId: "prov-a",
+      apiKeyId: "key-a",
+      endpoint: "chat.completions",
+      outcome: "success",
+      status: 200,
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+    });
+    store.settleUsage({
+      userId: ada.id,
+      requestId: "ledger-ada-alpha",
+      inputTokens: 1000,
+      outputTokens: 100,
+      inputNanoPerMillion: 3_000_000_000,
+      outputNanoPerMillion: 15_000_000_000,
+    });
+    store.settleUsage({
+      userId: ada.id,
+      requestId: "ledger-ada-beta",
+      inputTokens: 0,
+      outputTokens: 0,
+      inputNanoPerMillion: 3_000_000_000,
+      outputNanoPerMillion: 15_000_000_000,
+    });
+    store.settleUsage({
+      userId: bob.id,
+      requestId: "ledger-bob",
+      inputTokens: 2_000_000,
+      outputTokens: 0,
+      inputNanoPerMillion: 1_000_000_000,
+      outputNanoPerMillion: 0,
+    });
+    store.settleUsage({
+      userId: ada.id,
+      requestId: "ledger-ada-late",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      inputNanoPerMillion: 1_000_000_000,
+      outputNanoPerMillion: 0,
+    });
+    store.settleUsage({
+      userId: ada.id,
+      requestId: "ledger-orphan",
+      inputTokens: 500_000,
+      outputTokens: 0,
+      inputNanoPerMillion: 1_000_000_000,
+      outputNanoPerMillion: 0,
+    });
+    const raw = new DatabaseSync(join(dataDir, "viate.sqlite"));
+    raw
+      .prepare(
+        `INSERT INTO token_ledger (id, user_id, delta, balance_after, reason, request_id, note, created_at)
+         VALUES (?, ?, ?, ?, 'topup', ?, NULL, ?)`,
+      )
+      .run("ledger-topup-beta", ada.id, 10_000_000_000, 10_000_000_000, "ledger-ada-beta", "2026-09-15T00:40:00.000Z");
+    raw.close();
+
+    const all = await authed(app, session, { method: "GET", url: `/api/admin/requests/stats?${range}` });
+    assert.equal(all.statusCode, 200);
+    const stats = all.json().stats as {
+      requests: number;
+      errors: number;
+      aborted: number;
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      costUsd: string;
+      qps?: number;
+      series: Array<{ requests: number; inputTokens: number }>;
+      byModel: Array<{ model: string; requests: number; inputTokens: number; errors: number }>;
+      byConnection: Array<{ connectionId: string; requests: number }>;
+    };
+    assert.equal(stats.requests, 4);
+    assert.equal(stats.errors, 1);
+    assert.equal(stats.aborted, 1);
+    assert.equal(stats.inputTokens, 2_001_009);
+    assert.equal(stats.outputTokens, 108);
+    assert.equal(stats.cacheReadTokens, 3);
+    assert.equal(stats.cacheWriteTokens, 1);
+    assert.equal(stats.costUsd, "2.0045");
+    assert.equal(stats.qps, undefined);
+    assert.equal(
+      stats.series.reduce((sum, row) => sum + row.requests, 0),
+      stats.requests,
+    );
+    assert.equal(
+      stats.series.reduce((sum, row) => sum + row.inputTokens, 0),
+      stats.inputTokens,
+    );
+    assert.equal(
+      stats.byModel.reduce((sum, row) => sum + row.requests, 0),
+      stats.requests,
+    );
+    assert.equal(stats.byModel.find((row) => row.model === "ledger-alpha")?.requests, 3);
+    assert.equal(stats.byModel.find((row) => row.model === "ledger-beta")?.errors, 1);
+    assert.equal(
+      stats.byConnection.reduce((sum, row) => sum + row.requests, 0),
+      stats.requests,
+    );
+
+    const adaStats = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?${range}&userId=${encodeURIComponent(ada.id)}`,
+    });
+    assert.equal(adaStats.json().stats.requests, 2);
+    assert.equal(adaStats.json().stats.errors, 1);
+    assert.equal(adaStats.json().stats.inputTokens, 1002);
+    assert.equal(adaStats.json().stats.outputTokens, 100);
+    assert.equal(adaStats.json().stats.costUsd, "0.0045");
+
+    const adaList = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests?${range}&userId=${encodeURIComponent(ada.id)}`,
+    });
+    assert.deepEqual(
+      (adaList.json().requests as Array<{ id: string }>).map((row) => row.id),
+      ["ledger-ada-beta", "ledger-ada-alpha"],
+    );
+
+    const page = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests?${range}&userId=${encodeURIComponent(ada.id)}&limit=1`,
+    });
+    const pageBody = page.json() as { requests: Array<{ id: string }>; nextBefore?: string };
+    assert.deepEqual(pageBody.requests.map((row) => row.id), ["ledger-ada-beta"]);
+    assert.equal(typeof pageBody.nextBefore, "string");
+    const older = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests?${range}&userId=${encodeURIComponent(ada.id)}&limit=1&before=${encodeURIComponent(pageBody.nextBefore ?? "")}`,
+    });
+    assert.deepEqual((older.json().requests as Array<{ id: string }>).map((row) => row.id), ["ledger-ada-alpha"]);
+
+    const none = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?${range}&userId=`,
+    });
+    assert.equal(none.json().stats.requests, 1);
+    assert.equal(none.json().stats.aborted, 1);
+    assert.equal(none.json().stats.errors, 0);
+    assert.equal(none.json().stats.costUsd, "0.00");
+    const noneList = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests?${range}&userId=`,
+    });
+    assert.deepEqual((noneList.json().requests as Array<{ id: string }>).map((row) => row.id), ["ledger-none"]);
+
+    const narrowed = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?${range}&userId=${encodeURIComponent(ada.id)}&model=ledger-alpha&connectionId=conn-a&keyId=key-a&outcome=success&endpoint=chat.completions`,
+    });
+    assert.equal(narrowed.json().stats.requests, 1);
+    assert.equal(narrowed.json().stats.inputTokens, 1000);
+    assert.equal(narrowed.json().stats.outputTokens, 100);
+    assert.equal(narrowed.json().stats.costUsd, "0.0045");
+
+    const missed = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?${range}&userId=${encodeURIComponent(ada.id)}&model=ledger-alpha&endpoint=embeddings`,
+    });
+    assert.equal(missed.json().stats.requests, 0);
+    assert.equal(missed.json().stats.inputTokens, 0);
+    assert.equal(missed.json().stats.costUsd, "0.00");
+
+    const widened = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?from=2026-09-15T00:00:00.000Z&to=2026-09-15T04:00:00.000Z`,
+    });
+    assert.equal(widened.json().stats.requests, 5);
+    assert.equal(widened.json().stats.costUsd, "3.0045");
+
+    const live = await authed(app, session, { method: "GET", url: "/api/admin/requests/stats?window=1h" });
+    assert.equal(live.statusCode, 200);
+    assert.equal(typeof live.json().stats.qps, "number");
+    assert.equal(live.json().stats.costUsd, undefined);
+    assert.equal(live.json().stats.from, undefined);
+
+    const cara = store.createUser({ email: "cara-ledger@example.com", name: "Cara Ledger", password: "password1" });
+    const ned = store.createUser({ email: "ned-ledger@example.com", name: "Ned Ledger", password: "password1" });
+    store.grantUsd(cara.id, "1.00", "recent");
+    store.grantUsd(ned.id, "2.00", "recent");
+    const recentAt = new Date(Date.now() - 60_000).toISOString();
+    insertLog(store, {
+      id: "ledger-cara-recent",
+      startedAt: recentAt,
+      userId: cara.id,
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+    });
+    insertLog(store, {
+      id: "ledger-ned-recent",
+      startedAt: recentAt,
+      userId: ned.id,
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+    });
+    store.settleUsage({
+      userId: cara.id,
+      requestId: "ledger-cara-recent",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      inputNanoPerMillion: 1_000_000_000,
+      outputNanoPerMillion: 0,
+    });
+    store.settleUsage({
+      userId: ned.id,
+      requestId: "ledger-ned-recent",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      inputNanoPerMillion: 2_000_000_000,
+      outputNanoPerMillion: 0,
+    });
+
+    const caraOnly = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?window=1h&userId=${encodeURIComponent(cara.id)}`,
+    });
+    assert.equal(caraOnly.json().stats.qps, undefined);
+    assert.equal(typeof caraOnly.json().stats.from, "string");
+    assert.equal(caraOnly.json().stats.requests, 1);
+    assert.equal(caraOnly.json().stats.costUsd, "1.00");
+
+    const adaOnly = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?window=1h&userId=${encodeURIComponent(ada.id)}`,
+    });
+    assert.equal(adaOnly.json().stats.qps, undefined);
+    assert.equal(typeof adaOnly.json().stats.from, "string");
+    assert.equal(adaOnly.json().stats.requests, 0);
+    assert.equal(adaOnly.json().stats.costUsd, "0.00");
+  });
+
+  it("sums usage debits that overflow a JavaScript number without dropping the stats response", async () => {
+    const session = await login(app, "correct-horse");
+    const ada = store.createUser({ email: "ada-wide@example.com", name: "Ada Wide", password: "password1" });
+    const bob = store.createUser({ email: "bob-wide@example.com", name: "Bob Wide", password: "password1" });
+    store.grantUsd(ada.id, "5000000.00", "wide grant");
+    store.grantUsd(bob.id, "4007199.254740993", "wide grant");
+    const range = "from=2026-09-16T00:00:00.000Z&to=2026-09-16T02:00:00.000Z";
+    insertLog(store, {
+      id: "wide-ada",
+      startedAt: "2026-09-16T00:10:00.000Z",
+      userId: ada.id,
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+    });
+    insertLog(store, {
+      id: "wide-bob",
+      startedAt: "2026-09-16T00:20:00.000Z",
+      userId: bob.id,
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+    });
+    store.settleUsage({
+      userId: ada.id,
+      requestId: "wide-ada",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      inputNanoPerMillion: 5_000_000_000_000_000,
+      outputNanoPerMillion: 0,
+    });
+    store.settleUsage({
+      userId: bob.id,
+      requestId: "wide-bob",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      inputNanoPerMillion: 4_007_199_254_740_993,
+      outputNanoPerMillion: 0,
+    });
+
+    const adaStats = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?${range}&userId=${encodeURIComponent(ada.id)}`,
+    });
+    assert.equal(adaStats.statusCode, 200);
+    assert.equal(adaStats.json().stats.requests, 1);
+    assert.equal(adaStats.json().stats.inputTokens, 1_000_000);
+    assert.equal(adaStats.json().stats.costUsd, "5000000.00");
+
+    const bobStats = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?${range}&userId=${encodeURIComponent(bob.id)}`,
+    });
+    assert.equal(bobStats.statusCode, 200);
+    assert.equal(bobStats.json().stats.requests, 1);
+    assert.equal(bobStats.json().stats.costUsd, "4007199.254740993");
+
+    const combined = await authed(app, session, {
+      method: "GET",
+      url: `/api/admin/requests/stats?${range}`,
+    });
+    assert.equal(combined.statusCode, 200);
+    assert.equal(combined.json().stats.requests, 2);
+    assert.equal(combined.json().stats.inputTokens, 2_000_000);
+    assert.equal(combined.json().stats.costUsd, "9007199.254740993");
   });
 
   it("creates empty connections, delegates credentials, and activates explicitly", async () => {
@@ -1661,4 +2030,39 @@ async function authed(
 
 function originHeaders(): Record<string, string> {
   return { host: HOST, origin: ORIGIN };
+}
+
+function insertLog(
+  store: AdminStore,
+  overrides: Partial<RequestLogRecord> & { id: string; startedAt: string },
+): void {
+  store.insertRequestLog(
+    {
+      endedAt: overrides.startedAt,
+      durationMs: 100,
+      ttfbMs: null,
+      endpoint: "chat.completions",
+      stream: false,
+      status: 200,
+      outcome: "success",
+      requestModel: "demo",
+      upstreamModel: "demo",
+      providerId: "prov",
+      connectionId: "conn",
+      apiKeyId: "key",
+      apiKeyPrefix: "viate_x",
+      attemptCount: 1,
+      inputTokens: 1,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      usageSource: "parser",
+      error: null,
+      payloadPath: null,
+      payloadOffset: null,
+      payloadTruncated: false,
+      ...overrides,
+    },
+    [],
+  );
 }

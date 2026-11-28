@@ -909,6 +909,7 @@ describe("AdminStore request log browsing", () => {
     assert.equal(stats.outputTokens, 51);
     assert.equal(stats.cacheReadTokens, 10);
     assert.equal(stats.cacheWriteTokens, 6);
+    assert.equal(stats.costUsd, "0.00");
     assert.equal(stats.tpm, 176 / 60);
     assert.equal(stats.inputTpm, 125 / 60);
     assert.equal(stats.outputTpm, 51 / 60);

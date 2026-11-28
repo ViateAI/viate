@@ -1257,7 +1257,7 @@ const REQUEST_ENDPOINTS: Record<string, true> = {
 };
 
 function hasRequestRangeFilter(query: Record<string, string | undefined>): boolean {
-  if (["model", "connectionId", "providerId", "keyId"].some((key) => query[key] !== undefined)) {
+  if (["model", "connectionId", "providerId", "keyId", "userId"].some((key) => query[key] !== undefined)) {
     return true;
   }
   return ["from", "to", "endpoint", "outcome"].some((key) => Boolean(query[key]?.trim()));
@@ -1345,13 +1345,14 @@ function parseRequestRangeQuery(
 
 function exactFilters(query: Record<string, string | undefined>): Pick<
   RequestLogListQuery,
-  "model" | "connectionId" | "providerId" | "keyId"
+  "model" | "connectionId" | "providerId" | "keyId" | "userId"
 > {
   return {
     model: query.model === undefined ? undefined : query.model.trim(),
     connectionId: query.connectionId === undefined ? undefined : query.connectionId.trim(),
     providerId: query.providerId === undefined ? undefined : query.providerId.trim(),
     keyId: query.keyId === undefined ? undefined : query.keyId.trim(),
+    userId: query.userId === undefined ? undefined : query.userId.trim(),
   };
 }
 

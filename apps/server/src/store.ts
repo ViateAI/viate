@@ -189,6 +189,7 @@ export type RequestLogListQuery = {
   connectionId?: string;
   providerId?: string;
   keyId?: string;
+  userId?: string;
   endpoint?: string;
   outcome?: RequestLogOutcome;
   before?: string;
@@ -207,6 +208,7 @@ export type RequestLogRangeQuery = {
   connectionId?: string;
   providerId?: string;
   keyId?: string;
+  userId?: string;
   endpoint?: string;
   outcome?: RequestLogOutcome;
 };
@@ -240,6 +242,7 @@ export type RequestLogRangeStats = {
   avgDurationMs: number | null;
   avgTtfbMs: number | null;
   outputTps: number | null;
+  costUsd: string;
   series: Array<{ t: string } & RequestLogTokenBreakdown>;
   byModel: Array<{ model: string } & RequestLogTokenBreakdown>;
   byConnection: Array<{ connectionId: string; providerId: string } & RequestLogTokenBreakdown>;
@@ -3314,6 +3317,18 @@ export class AdminStore {
       providerId: String(row.provider_id),
       ...tokenBreakdown(row),
     }));
+    // Sum usage debits apart from the request aggregates. A ledger join there
+    // would repeat token totals, and grant/topup rows are not a request cost.
+    // The sum can pass Number.MAX_SAFE_INTEGER while each debit still fits.
+    // node:sqlite throws ERR_OUT_OF_RANGE on that read unless bigints are on.
+    const costStatement = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(-t.delta), 0) AS cost_nano
+         FROM (SELECT id FROM request_logs ${sql}) matched
+         LEFT JOIN token_ledger t ON t.request_id = matched.id AND t.reason = 'usage'`,
+      );
+    costStatement.setReadBigInts(true);
+    const cost = costStatement.get(...params) as { cost_nano: number | bigint | null };
     return {
       from: query.from,
       to: query.to,
@@ -3334,6 +3349,7 @@ export class AdminStore {
       avgDurationMs: requests === 0 ? null : durationSum / requests,
       avgTtfbMs: ttfbCount === 0 ? null : numberFrom(totals.ttfb_sum) / ttfbCount,
       outputTps: outputTokens > 0 && durationSum > 0 ? outputTokens / (durationSum / 1000) : null,
+      costUsd: formatUsd(asNano(cost.cost_nano)),
       series,
       byModel,
       byConnection,
@@ -4398,6 +4414,7 @@ function requestLogWhere(query: {
   connectionId?: string;
   providerId?: string;
   keyId?: string;
+  userId?: string;
   endpoint?: string;
   outcome?: string;
   before?: string;
@@ -4427,6 +4444,10 @@ function requestLogWhere(query: {
   if (query.keyId !== undefined) {
     clauses.push("COALESCE(api_key_id, '') = ?");
     params.push(query.keyId);
+  }
+  if (query.userId !== undefined) {
+    clauses.push("COALESCE(user_id, '') = ?");
+    params.push(query.userId);
   }
   if (query.endpoint) {
     clauses.push("endpoint = ?");

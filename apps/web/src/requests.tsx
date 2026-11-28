@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from "react";
 import { useDialogDismiss } from "./dialog";
 import { formatCount, formatDateTime, formatRate } from "./format";
 import { m } from "./paraglide/messages.js";
-import { api, isApiError, type ClientApiKey, type Connection } from "./api";
+import { api, isApiError, type ClientApiKey, type Connection, type GatewayUser } from "./api";
 
 type Tab = "requests" | "statistics";
 
@@ -11,6 +11,7 @@ type Filters = {
   toLocal: string;
   model: string | null;
   connectionId: string | null;
+  userId: string | null;
   keyId: string;
   outcome: string;
   endpoint: string;
@@ -75,6 +76,7 @@ type RangeStats = {
   avgDurationMs: number | null;
   avgTtfbMs: number | null;
   outputTps: number | null;
+  costUsd: string;
   series: Array<{
     t: string;
     requests: number;
@@ -135,6 +137,7 @@ export function RequestsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [keys, setKeys] = useState<ClientApiKey[]>([]);
+  const [users, setUsers] = useState<GatewayUser[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [listRetry, setListRetry] = useState(0);
   const [statsRetry, setStatsRetry] = useState(0);
@@ -151,18 +154,24 @@ export function RequestsPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      api<{ connections: Connection[] }>("/api/admin/connections"),
-      api<{ apiKeys: ClientApiKey[] }>("/api/admin/api-keys"),
-    ])
-      .then(([connectionResult, keyResult]) => {
-        if (cancelled) return;
-        setConnections(connectionResult.connections);
-        setKeys(keyResult.apiKeys);
-      })
-      .catch((error) => {
-        if (!cancelled) setCatalogError(messageOf(error, m.error_load_filters()));
-      });
+    const load = <T,>(path: string, apply: (value: T) => void) => {
+      api<T>(path)
+        .then((result) => {
+          if (!cancelled) apply(result);
+        })
+        .catch((error: unknown) => {
+          if (!cancelled) setCatalogError(messageOf(error, m.error_load_filters()));
+        });
+    };
+    load<{ connections: Connection[] }>("/api/admin/connections", (result) => {
+      setConnections(result.connections);
+    });
+    load<{ apiKeys: ClientApiKey[] }>("/api/admin/api-keys", (result) => {
+      setKeys(result.apiKeys);
+    });
+    load<{ users: GatewayUser[] }>("/api/admin/users", (result) => {
+      setUsers(result.users);
+    });
     return () => {
       cancelled = true;
     };
@@ -283,7 +292,7 @@ export function RequestsPage() {
   }
 
   const showClear = !sameFilters(draft, defaults) || !sameFilters(applied, defaults);
-  const extraFilters = applied.model !== null || applied.connectionId !== null || applied.keyId !== "" || applied.outcome !== "" || applied.endpoint !== "";
+  const extraFilters = applied.model !== null || applied.connectionId !== null || applied.userId !== null || applied.keyId !== "" || applied.outcome !== "" || applied.endpoint !== "";
 
   return (
     <section className="stack">
@@ -332,6 +341,27 @@ export function RequestsPage() {
             </select>
           </label>
           <label>
+            {m.label_user()}
+            <select
+              value={draft.userId === null ? "" : draft.userId === "" ? "__none__" : draft.userId}
+              onChange={(event) => {
+                const value = event.target.value;
+                setDraft({ ...draft, userId: value === "" ? null : value === "__none__" ? "" : value });
+              }}
+            >
+              <option value="">{m.label_any()}</option>
+              <option value="__none__">{m.requests_no_user()}</option>
+              {draft.userId && !users.some((user) => user.id === draft.userId) ? (
+                <option value={draft.userId}>{draft.userId}</option>
+              ) : null}
+              {users.map((user) => (
+                <option key={user.id} value={user.id}>
+                  {userOption(user)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
             {m.label_api_key()}
             <select value={draft.keyId} onChange={(event) => setDraft({ ...draft, keyId: event.target.value })}>
               <option value="">{m.label_any()}</option>
@@ -373,6 +403,7 @@ export function RequestsPage() {
         defaults={defaults}
         connections={connections}
         keys={keys}
+        users={users}
         onRemove={(patch) => {
           const next = { ...applied, ...patch };
           setDraft(next);
@@ -417,12 +448,14 @@ function FilterChips({
   defaults,
   connections,
   keys,
+  users,
   onRemove,
 }: {
   applied: Filters;
   defaults: Filters;
   connections: Connection[];
   keys: ClientApiKey[];
+  users: GatewayUser[];
   onRemove: (patch: Partial<Filters>) => void;
 }) {
   const chips: Array<{ key: string; label: string; patch: Partial<Filters> }> = [];
@@ -440,6 +473,16 @@ function FilterChips({
         name: applied.connectionId === "" ? m.requests_none() : connection ? connectionOption(connection) : applied.connectionId,
       }),
       patch: { connectionId: null },
+    });
+  }
+  if (applied.userId !== null) {
+    const user = users.find((item) => item.id === applied.userId);
+    chips.push({
+      key: "user",
+      label: m.requests_chip_user({
+        name: applied.userId === "" ? m.requests_no_user() : user ? userOption(user) : applied.userId,
+      }),
+      patch: { userId: null },
     });
   }
   if (applied.keyId) {
@@ -635,6 +678,7 @@ function StatisticsView({
       </p>
       <div className="req-metrics">
         <Metric label={m.requests_tab_requests()} value={formatCount(data.requests)} />
+        <Metric label={m.requests_ledger_amount()} value={m.requests_usd_value({ amount: data.costUsd })} />
         <Metric label={m.requests_errors()} value={formatCount(data.errors)} />
         <Metric label={m.requests_aborted()} value={formatCount(data.aborted)} />
         <Metric label={m.requests_error_rate()} value={formatPercent(data.errorRate)} />
@@ -884,6 +928,7 @@ function defaultFilters(): Filters {
     toLocal: toDatetimeLocal(to),
     model: null,
     connectionId: null,
+    userId: null,
     keyId: "",
     outcome: "",
     endpoint: "",
@@ -895,6 +940,7 @@ function sameFilters(left: Filters, right: Filters): boolean {
     && left.toLocal === right.toLocal
     && left.model === right.model
     && left.connectionId === right.connectionId
+    && left.userId === right.userId
     && left.keyId === right.keyId
     && left.outcome === right.outcome
     && left.endpoint === right.endpoint;
@@ -906,6 +952,7 @@ function search(filters: Filters, before?: string): string {
   params.set("to", localMinuteIso(filters.toLocal, "end"));
   if (filters.model !== null) params.set("model", filters.model);
   if (filters.connectionId !== null) params.set("connectionId", filters.connectionId);
+  if (filters.userId !== null) params.set("userId", filters.userId);
   if (filters.keyId) params.set("keyId", filters.keyId);
   if (filters.outcome) params.set("outcome", filters.outcome);
   if (filters.endpoint) params.set("endpoint", filters.endpoint);
@@ -931,6 +978,13 @@ function connectionOption(connection: Connection): string {
     ? `${label} · ${connection.providerId}`
     : label;
   return named === connection.id ? connection.id : `${named} (${connection.id})`;
+}
+
+function userOption(user: GatewayUser): string {
+  const name = user.name.trim();
+  const email = user.email.trim();
+  if (name && email) return `${name} · ${email}`;
+  return name || email || user.id;
 }
 
 function rowTps(row: Pick<RequestRow, "outputTokens" | "durationMs">): number | null {
