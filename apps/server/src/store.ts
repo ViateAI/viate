@@ -2684,7 +2684,7 @@ export class AdminStore {
       if (Number(result.changes) !== 0) {
         return;
       }
-      this.throwAdmitDenied(userId);
+      this.throwAdmitDenied(userId, limit);
     }
     this.db.exec("BEGIN IMMEDIATE");
     let admitted = false;
@@ -2717,17 +2717,22 @@ export class AdminStore {
       throw error;
     }
     if (!admitted) {
-      this.throwAdmitDenied(userId);
+      this.throwAdmitDenied(userId, limit);
     }
   }
 
-  private throwAdmitDenied(userId: string): never {
-    const row = this.db.prepare("SELECT status FROM users WHERE id = ?").get(userId) as { status: string } | undefined;
+  private throwAdmitDenied(userId: string, limit: number): never {
+    const row = this.db.prepare("SELECT status, inflight FROM users WHERE id = ?").get(userId) as
+      | { status: string; inflight: number | bigint }
+      | undefined;
     if (!row) {
       throw Object.assign(new Error("user not found"), { statusCode: 404 });
     }
     if (row.status !== "active") {
       throw Object.assign(new Error("user disabled"), { statusCode: 403 });
+    }
+    if (Number(row.inflight) >= limit) {
+      throw Object.assign(new Error("too many requests in flight"), { statusCode: 429 });
     }
     throw Object.assign(new Error("insufficient balance"), { statusCode: 402 });
   }

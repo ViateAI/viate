@@ -139,6 +139,7 @@ const PUBLIC_CLIENT_MESSAGES: Record<string, true> = {
   "model prices unavailable": true,
   "model price unavailable": true,
   "insufficient balance": true,
+  "too many requests in flight": true,
   "user disabled": true,
   "user not found": true,
   "user is required": true,

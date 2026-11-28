@@ -90,7 +90,11 @@ describe("AdminStore users", { concurrency: false }, () => {
     const user = store.createUser({ email: "cap@example.com", name: "Cap", password: "password1" });
     store.grantUsd(user.id, "1.00");
     store.admitUser(user.id, 1);
-    assert.throws(() => store.admitUser(user.id, 1), (error: unknown) => statusCode(error) === 402);
+    assert.throws(
+      () => store.admitUser(user.id, 1),
+      (error: unknown) =>
+        statusCode(error) === 429 && error instanceof Error && error.message === "too many requests in flight",
+    );
     store.settleUsage({
       userId: user.id,
       requestId: "cap-release",
@@ -123,10 +127,18 @@ describe("AdminStore users", { concurrency: false }, () => {
       store.admitUser(user.id);
     }
     assert.equal(readInflight(dataDir, user.id), 8);
-    assert.throws(() => store.admitUser(user.id), (error: unknown) => statusCode(error) === 402);
+    assert.throws(
+      () => store.admitUser(user.id),
+      (error: unknown) =>
+        statusCode(error) === 429 && error instanceof Error && error.message === "too many requests in flight",
+    );
     store.grantUsd(user.id, "-1.00");
     assert.equal(store.getUser(user.id)?.balanceUsd, "0.00");
-    assert.throws(() => store.admitUser(user.id), (error: unknown) => statusCode(error) === 402);
+    assert.throws(
+      () => store.admitUser(user.id),
+      (error: unknown) =>
+        statusCode(error) === 429 && error instanceof Error && error.message === "too many requests in flight",
+    );
 
     for (let i = 0; i < 8; i += 1) {
       store.settleUsage({
@@ -310,6 +322,31 @@ describe("AdminStore users", { concurrency: false }, () => {
     assert.equal(usage[0]?.deltaUsd, "-0.10");
     assert.equal(usage[0]?.balanceAfterUsd, "0.90");
     assert.equal(usage[0]?.requestId, "hold-1");
+  });
+
+  it("rejects a covered or uncovered hold when in-flight is already full", () => {
+    const user = store.createUser({ email: "hold-full@example.com", name: "HoldFull", password: "password1" });
+    store.grantUsd(user.id, "1.00");
+    store.admitUser(user.id, 1, { requestId: "hold-full", holdNano: 100_000_000 });
+    const balance = readBalanceNano(dataDir, user.id);
+    assert.equal(balance, 900_000_000);
+    assert.throws(
+      () => store.admitUser(user.id, 1, { requestId: "hold-full-2", holdNano: 100_000_000 }),
+      (error: unknown) =>
+        statusCode(error) === 429 && error instanceof Error && error.message === "too many requests in flight",
+    );
+    assert.equal(readBalanceNano(dataDir, user.id), balance);
+    assert.equal(readInflight(dataDir, user.id), 1);
+    assert.equal(countHolds(dataDir, user.id), 1);
+
+    assert.throws(
+      () => store.admitUser(user.id, 1, { requestId: "hold-full-broke", holdNano: 2_000_000_000 }),
+      (error: unknown) =>
+        statusCode(error) === 429 && error instanceof Error && error.message === "too many requests in flight",
+    );
+    assert.equal(readBalanceNano(dataDir, user.id), balance);
+    assert.equal(readInflight(dataDir, user.id), 1);
+    assert.equal(countHolds(dataDir, user.id), 1);
   });
 
   it("lets a charge above the hold go negative and then blocks admission", () => {
@@ -878,10 +915,12 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
     });
     assert.ok(bad.statusCode >= 400 && bad.statusCode < 500);
     assert.notEqual(bad.statusCode, 402);
+    assert.notEqual(bad.statusCode, 429);
     assert.equal(readInflight(dataDir, user.id), 0);
 
     const afterBad = await app.inject(chat);
     assert.notEqual(afterBad.statusCode, 402);
+    assert.notEqual(afterBad.statusCode, 429);
 
     await waitForUser(store, user.id, "0.999975");
     assert.equal(readInflight(dataDir, user.id), 0);
@@ -896,6 +935,100 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
 
     const afterMissing = await app.inject(chat);
     assert.notEqual(afterMissing.statusCode, 402);
+    assert.notEqual(afterMissing.statusCode, 429);
+  });
+
+  it("returns 429 when a funded user is already at the in-flight cap", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "viate-users-inflight-"));
+    const capped = await AdminStore.open(dir);
+    let calls = 0;
+    const upstream = await listen((_req, res) => {
+      calls += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "chatcmpl-cap", choices: [{ message: { content: "ok" } }] }));
+    });
+    enablePublished(capped, { baseUrl: upstream.url, apiKey: "env-key" });
+    const user = capped.createUser({ email: "inflight@example.com", name: "Inflight", password: "password1" });
+    capped.grantUsd(user.id, "1.00");
+    capped.admitUser(user.id, 1);
+    const balance = readBalanceNano(dir, user.id);
+    const secret = capped.createApiKey("inflight", user.id).secret;
+    const broke = capped.createUser({ email: "inflight-broke@example.com", name: "Broke", password: "password1" });
+    const brokeSecret = capped.createApiKey("broke", broke.id).secret;
+    const disabled = capped.createUser({ email: "inflight-off@example.com", name: "Off", password: "password1" });
+    capped.grantUsd(disabled.id, "1.00");
+    capped.updateUser(disabled.id, { status: "disabled" });
+    const disabledSecret = capped.createApiKey("off", disabled.id).secret;
+    const cappedApp = await buildApp({
+      logger: false,
+      pluginManager: emptyPlugins(),
+      providers: [billingProvider()],
+      store: capped,
+      adminPassword: "correct-horse",
+      adminEnabled: true,
+      modelPrices: demoModelPrices(),
+      userMaxInflight: 1,
+    });
+    await cappedApp.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const address = cappedApp.server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("expected tcp address");
+      }
+      const url = `http://127.0.0.1:${address.port}/v1/chat/completions`;
+      const chat = (key: string) =>
+        fetch(url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "demo", messages: [{ role: "user", content: "hi" }] }),
+        });
+
+      const denied = await chat(secret);
+      assert.equal(denied.status, 429);
+      assert.deepEqual(await denied.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(calls, 0);
+      assert.equal(readBalanceNano(dir, user.id), balance);
+      assert.equal(readInflight(dir, user.id), 1);
+      assert.equal(countHolds(dir, user.id), 0);
+
+      capped.grantUsd(user.id, "-1.00");
+      assert.equal(capped.getUser(user.id)?.balanceUsd, "0.00");
+      const both = await chat(secret);
+      assert.equal(both.status, 429);
+      assert.deepEqual(await both.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(readBalanceNano(dir, user.id), 0);
+      assert.equal(readInflight(dir, user.id), 1);
+      assert.equal(countHolds(dir, user.id), 0);
+
+      const empty = await chat(brokeSecret);
+      assert.equal(empty.status, 402);
+      assert.deepEqual(await empty.json(), {
+        error: { message: "insufficient balance", type: "viate_error" },
+      });
+      const blocked = await chat(disabledSecret);
+      assert.equal(blocked.status, 403);
+      assert.deepEqual(await blocked.json(), {
+        error: { message: "user disabled", type: "viate_error" },
+      });
+      assert.equal(calls, 0);
+
+      const logs = await waitForLogs(
+        capped,
+        (rows) => rows.some((row) => row.userId === user.id && row.status === 429),
+      );
+      const row = logs.find((entry) => entry.userId === user.id && entry.status === 429);
+      assert.equal(row?.outcome, "client_error");
+      assert.equal(row?.error, "too many requests in flight");
+    } finally {
+      await cappedApp.close();
+      await upstream.close();
+      capped.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("returns 503 when prices are not ready and does not call the provider", async () => {
@@ -1127,6 +1260,18 @@ function readInflight(dataDir: string, userId: string): number {
   try {
     const row = db.prepare("SELECT inflight FROM users WHERE id = ?").get(userId) as { inflight: number | bigint };
     return Number(row.inflight);
+  } finally {
+    db.close();
+  }
+}
+
+function countHolds(dataDir: string, userId: string): number {
+  const db = new DatabaseSync(join(dataDir, "viate.sqlite"));
+  try {
+    const row = db.prepare("SELECT COUNT(*) AS n FROM user_balance_holds WHERE user_id = ?").get(userId) as {
+      n: number | bigint;
+    };
+    return Number(row.n);
   } finally {
     db.close();
   }

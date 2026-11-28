@@ -135,6 +135,7 @@ describe("RequestLogRecorder", () => {
 describe("request log privacy", () => {
   it("keeps gateway messages and hides plugin failures", () => {
     assert.equal(clientErrorMessage("model is required"), "model is required");
+    assert.equal(clientErrorMessage("too many requests in flight"), "too many requests in flight");
     assert.equal(clientErrorMessage("unknown model: demo"), "unknown model: demo");
     assert.equal(
       clientErrorMessage("no healthy connection served the model: connect ECONNREFUSED"),
