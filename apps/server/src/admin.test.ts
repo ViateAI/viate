@@ -632,19 +632,25 @@ describe("admin API", () => {
     });
     assert.deepEqual((older.json().requests as Array<{ id: string }>).map((row) => row.id), ["ledger-ada-alpha"]);
 
-    const none = await authed(app, session, {
+    const openList = await authed(app, session, {
       method: "GET",
-      url: `/api/admin/requests/stats?${range}&userId=`,
+      url: `/api/admin/requests?${range}`,
     });
-    assert.equal(none.json().stats.requests, 1);
-    assert.equal(none.json().stats.aborted, 1);
-    assert.equal(none.json().stats.errors, 0);
-    assert.equal(none.json().stats.costUsd, "0.00");
-    const noneList = await authed(app, session, {
-      method: "GET",
-      url: `/api/admin/requests?${range}&userId=`,
-    });
-    assert.deepEqual((noneList.json().requests as Array<{ id: string }>).map((row) => row.id), ["ledger-none"]);
+    const openIds = (openList.json().requests as Array<{ id: string }>).map((row) => row.id);
+    assert.ok(openIds.includes("ledger-none"));
+    for (const userId of ["", "  "]) {
+      const listed = await authed(app, session, {
+        method: "GET",
+        url: `/api/admin/requests?${range}&userId=${encodeURIComponent(userId)}`,
+      });
+      assert.deepEqual((listed.json().requests as Array<{ id: string }>).map((row) => row.id), openIds);
+      const counted = await authed(app, session, {
+        method: "GET",
+        url: `/api/admin/requests/stats?${range}&userId=${encodeURIComponent(userId)}`,
+      });
+      assert.equal(counted.json().stats.requests, stats.requests);
+      assert.equal(counted.json().stats.costUsd, stats.costUsd);
+    }
 
     const narrowed = await authed(app, session, {
       method: "GET",
@@ -675,6 +681,16 @@ describe("admin API", () => {
     assert.equal(typeof live.json().stats.qps, "number");
     assert.equal(live.json().stats.costUsd, undefined);
     assert.equal(live.json().stats.from, undefined);
+    for (const userId of ["", "  "]) {
+      const blankWindow = await authed(app, session, {
+        method: "GET",
+        url: `/api/admin/requests/stats?window=1h&userId=${encodeURIComponent(userId)}`,
+      });
+      assert.equal(blankWindow.statusCode, 200);
+      assert.equal(typeof blankWindow.json().stats.qps, "number");
+      assert.equal(blankWindow.json().stats.costUsd, undefined);
+      assert.equal(blankWindow.json().stats.from, undefined);
+    }
 
     const cara = store.createUser({ email: "cara-ledger@example.com", name: "Cara Ledger", password: "password1" });
     const ned = store.createUser({ email: "ned-ledger@example.com", name: "Ned Ledger", password: "password1" });

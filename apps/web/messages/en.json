@@ -588,7 +588,6 @@
   "requests_models_empty": "No models in this range.",
   "requests_none": "(none)",
   "requests_non_stream": "Non-stream",
-  "requests_no_user": "No user",
   "requests_no_attempts": "No attempts recorded.",
   "requests_no_payload_body": "This request has no request or response body on disk.",
   "requests_no_payload_title": "No payload stored",

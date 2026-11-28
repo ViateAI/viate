@@ -543,7 +543,6 @@
   "requests_models_empty": "此范围内没有模型。",
   "requests_none": "（无）",
   "requests_non_stream": "非流式",
-  "requests_no_user": "无用户",
   "requests_no_attempts": "没有记录到尝试。",
   "requests_no_payload_body": "此请求在磁盘上没有请求或响应正文。",
   "requests_no_payload_title": "没有保存正文",

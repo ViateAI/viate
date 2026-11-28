@@ -4450,9 +4450,10 @@ function requestLogWhere(query: {
     clauses.push("COALESCE(api_key_id, '') = ?");
     params.push(query.keyId);
   }
-  if (query.userId !== undefined) {
-    clauses.push("COALESCE(user_id, '') = ?");
-    params.push(query.userId);
+  const userId = query.userId?.trim();
+  if (userId) {
+    clauses.push("user_id = ?");
+    params.push(userId);
   }
   if (query.endpoint) {
     clauses.push("endpoint = ?");

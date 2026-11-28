@@ -343,14 +343,12 @@ export function RequestsPage() {
           <label>
             {m.label_user()}
             <select
-              value={draft.userId === null ? "" : draft.userId === "" ? "__none__" : draft.userId}
+              value={draft.userId ?? ""}
               onChange={(event) => {
-                const value = event.target.value;
-                setDraft({ ...draft, userId: value === "" ? null : value === "__none__" ? "" : value });
+                setDraft({ ...draft, userId: event.target.value === "" ? null : event.target.value });
               }}
             >
               <option value="">{m.label_any()}</option>
-              <option value="__none__">{m.requests_no_user()}</option>
               {draft.userId && !users.some((user) => user.id === draft.userId) ? (
                 <option value={draft.userId}>{draft.userId}</option>
               ) : null}
@@ -480,7 +478,7 @@ function FilterChips({
     chips.push({
       key: "user",
       label: m.requests_chip_user({
-        name: applied.userId === "" ? m.requests_no_user() : user ? userOption(user) : applied.userId,
+        name: user ? userOption(user) : applied.userId,
       }),
       patch: { userId: null },
     });
@@ -952,7 +950,7 @@ function search(filters: Filters, before?: string): string {
   params.set("to", localMinuteIso(filters.toLocal, "end"));
   if (filters.model !== null) params.set("model", filters.model);
   if (filters.connectionId !== null) params.set("connectionId", filters.connectionId);
-  if (filters.userId !== null) params.set("userId", filters.userId);
+  if (filters.userId) params.set("userId", filters.userId);
   if (filters.keyId) params.set("keyId", filters.keyId);
   if (filters.outcome) params.set("outcome", filters.outcome);
   if (filters.endpoint) params.set("endpoint", filters.endpoint);
