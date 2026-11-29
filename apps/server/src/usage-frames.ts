@@ -14,6 +14,14 @@ export type TapResult = {
   truncated: boolean;
   ttfbMs: number | null;
   responseBody: unknown;
+  readFailure: TapReadFailure | null;
+};
+
+export type TapReadFailure = "client" | "core_timeout" | "upstream";
+
+type TapSignals = {
+  client?: AbortSignal;
+  core?: AbortSignal;
 };
 
 const SSE_FRAME_CAP = 64;
@@ -35,7 +43,11 @@ export function frameSse(text: string): unknown[] {
   return frames;
 }
 
-export function tapExchange(exchange: HttpExchange, startedAt = Date.now()): {
+export function tapExchange(
+  exchange: HttpExchange,
+  startedAt = Date.now(),
+  signals?: TapSignals,
+): {
   exchange: HttpExchange;
   tap: Promise<TapResult>;
 } {
@@ -48,6 +60,7 @@ export function tapExchange(exchange: HttpExchange, startedAt = Date.now()): {
         truncated: false,
         ttfbMs: null,
         responseBody: null,
+        readFailure: null,
       }),
     };
   }
@@ -148,14 +161,14 @@ export function tapExchange(exchange: HttpExchange, startedAt = Date.now()): {
   });
   return {
     exchange: { ...exchange, body: client },
-    tap: consumeTap(probe, exchange, startedAt),
+    tap: consumeTap(probe, exchange, startedAt, signals),
   };
 }
-
 async function consumeTap(
   body: ReadableStream<Uint8Array>,
   exchange: HttpExchange,
   startedAt: number,
+  signals?: TapSignals,
 ): Promise<TapResult> {
   const decoder = new TextDecoder();
   const reader = body.getReader();
@@ -163,6 +176,7 @@ async function consumeTap(
   let storedBytes = 0;
   let truncated = false;
   let ttfbMs: number | null = null;
+  let readFailure: TapReadFailure | null = null;
   let decoded = "";
   const sse = isSse(exchange.headers["content-type"]);
   const frames: unknown[] = [];
@@ -200,8 +214,8 @@ async function consumeTap(
       decoded += decoder.decode();
       drainSse(decoded, frames, true);
     }
-  } catch {
-    // Client abort or upstream reset: keep whatever was framed.
+  } catch (error) {
+    readFailure = readFailureOf(error, signals);
   }
 
   const text = Buffer.concat(stored.map((chunk) => Buffer.from(chunk))).toString("utf8");
@@ -223,7 +237,31 @@ async function consumeTap(
   if (!sse) {
     responseBody = parsedFrames[0] ?? text;
   }
-  return { text, usage, truncated, ttfbMs, responseBody };
+  return { text, usage, truncated, ttfbMs, responseBody, readFailure };
+}
+
+function readFailureOf(error: unknown, signals: TapSignals | undefined): TapReadFailure {
+  if (signals?.client?.aborted) {
+    return "client";
+  }
+  if (signals?.core?.aborted) {
+    return "core_timeout";
+  }
+  const name = errorName(error);
+  if (name === "TimeoutError") {
+    return "core_timeout";
+  }
+  if (name === "AbortError") {
+    return "client";
+  }
+  return "upstream";
+}
+
+function errorName(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "name" in error && typeof error.name === "string") {
+    return error.name;
+  }
+  return null;
 }
 
 function isSse(contentType: string | undefined): boolean {

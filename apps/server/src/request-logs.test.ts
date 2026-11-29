@@ -3,7 +3,13 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { RequestLogRecorder, clientErrorMessage, readRequestPayload, redactLogError } from "./request-logs.js";
+import {
+  RequestLogRecorder,
+  buildAbnormalPhaseLog,
+  clientErrorMessage,
+  readRequestPayload,
+  redactLogError,
+} from "./request-logs.js";
 import { AdminStore } from "./store.js";
 
 describe("RequestLogRecorder", () => {
@@ -192,5 +198,134 @@ describe("request log privacy", () => {
       store.close();
       await rm(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it("strips authorization headers and api keys from logged errors", () => {
+    const redacted = redactLogError(
+      "no healthy connection served the model: authorization: Bearer upstream-token-marker apiKey=upstream-token-marker",
+    );
+    assert.match(redacted ?? "", /no healthy connection served the model/);
+    assert.equal(redacted?.includes("upstream-token-marker"), false);
+    assert.equal(redacted?.toLowerCase().includes("authorization"), false);
+    assert.equal(redacted?.toLowerCase().includes("apikey"), false);
+    assert.equal(redacted?.toLowerCase().includes("bearer"), false);
+  });
+
+  it("builds a phase log only for abnormal outcomes", () => {
+    const startedAt = Date.parse("2026-11-28T10:20:49.263Z");
+    assert.equal(
+      buildAbnormalPhaseLog({
+        requestId: "req-1",
+        reqId: "req-a",
+        endpoint: "responses",
+        stream: true,
+        requestModel: "grok-4.7",
+        status: 200,
+        outcome: "success",
+        startedAt,
+        abortAt: null,
+        cleanupAt: startedAt + 10,
+        handlerStartedAt: startedAt + 1,
+        headersAt: startedAt + 2,
+        ttfbMs: 3,
+        phase: "waiting_first_byte",
+        abortSource: "none",
+        readFailure: null,
+        attempts: [],
+      }),
+      null,
+    );
+    const waiting = buildAbnormalPhaseLog({
+      requestId: "req-1",
+      reqId: "req-a",
+      endpoint: "responses",
+      stream: true,
+      requestModel: "grok-4.7",
+      status: 499,
+      outcome: "aborted",
+      startedAt,
+      abortAt: startedAt + 300_000,
+      cleanupAt: startedAt + 300_108,
+      handlerStartedAt: null,
+      headersAt: null,
+      ttfbMs: null,
+      phase: "before_handler",
+      abortSource: "client",
+      readFailure: null,
+      attempts: [],
+    });
+    assert.equal(waiting?.phase, "before_handler");
+    assert.equal(waiting?.abortSource, "client");
+    assert.equal(waiting?.handlerStartMs, null);
+    assert.equal(waiting?.headersMs, null);
+    assert.equal(waiting?.ttfbMs, null);
+    assert.equal(waiting?.durationMs, 300_000);
+    assert.equal(waiting?.abortedAtMs, 300_000);
+    assert.equal(waiting?.cleanupMs, 300_108);
+    assert.equal(waiting?.error, "aborted");
+    assert.deepEqual(waiting?.attempts, []);
+    assert.equal(waiting?.requestId, "req-1");
+    assert.equal(waiting?.reqId, "req-a");
+    const streaming = buildAbnormalPhaseLog({
+      requestId: "req-1",
+      reqId: "req-a",
+      endpoint: "responses",
+      stream: true,
+      requestModel: "grok-4.7",
+      status: 499,
+      outcome: "aborted",
+      startedAt,
+      abortAt: startedAt + 40,
+      cleanupAt: startedAt + 40,
+      handlerStartedAt: startedAt + 5,
+      headersAt: startedAt + 12,
+      ttfbMs: 18,
+      phase: "waiting_first_byte",
+      abortSource: "client",
+      readFailure: null,
+      attempts: [
+        {
+          seq: 1,
+          providerId: "grok",
+          connectionId: "conn",
+          upstreamModel: "grok-4.7",
+          status: 200,
+          durationMs: 12,
+          error: "authorization: Bearer upstream-token-marker",
+        },
+      ],
+    });
+    assert.equal(streaming?.phase, "streaming");
+    assert.equal(streaming?.handlerStartMs, 5);
+    assert.equal(streaming?.headersMs, 12);
+    assert.equal(streaming?.ttfbMs, 18);
+    assert.ok((streaming?.headersMs ?? 0) <= (streaming?.ttfbMs ?? 0));
+    assert.equal("error" in (streaming?.attempts[0] ?? {}), false);
+    assert.equal(JSON.stringify(streaming).includes("upstream-token-marker"), false);
+    assert.equal(JSON.stringify(streaming).toLowerCase().includes("authorization"), false);
+    const reset = buildAbnormalPhaseLog({
+      requestId: "req-1",
+      reqId: "req-a",
+      endpoint: "responses",
+      stream: true,
+      requestModel: "grok-4.7",
+      status: 200,
+      outcome: "upstream_error",
+      startedAt,
+      abortAt: null,
+      cleanupAt: startedAt + 20,
+      handlerStartedAt: startedAt + 2,
+      headersAt: startedAt + 4,
+      ttfbMs: null,
+      phase: "waiting_first_byte",
+      abortSource: "none",
+      readFailure: "upstream",
+      attempts: [],
+    });
+    assert.equal(reset?.phase, "waiting_first_byte");
+    assert.equal(reset?.abortSource, "none");
+    assert.equal(reset?.abortedAtMs, null);
+    assert.equal(reset?.error, "upstream_read_error");
+    assert.equal(reset?.ttfbMs, null);
   });
 });

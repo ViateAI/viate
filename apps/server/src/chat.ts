@@ -10,20 +10,31 @@ import {
   type ProviderHandler,
   type RequestUsage,
 } from "@viateai/sdk";
-import { dispatchRouted, RouteError } from "./routing.js";
+import { createDispatchPhaseTrace, dispatchRouted, RouteError } from "./routing.js";
 import { parseRequestModel } from "./catalog.js";
 import { applyChannelRatio, channelMatchesModel, type Channel } from "./channels.js";
 import {
+  buildAbnormalPhaseLog,
   classifyOutcome,
   clientErrorMessage,
   endpointForCapability,
   isStreamRequest,
+  redactLogError,
   requestModelFrom,
+  type AbnormalPhaseInput,
+  type RequestLogEndpoint,
+  type RequestLogOutcome,
   type RequestLogRecorder,
 } from "./request-logs.js";
 import { createKeepaliveScheduler } from "./keepalive.js";
-import { usageBaseNano, type AdminStore, type StoredApiKey, type StoredVideoRequest } from "./store.js";
-import { tapExchange } from "./usage-frames.js";
+import {
+  usageBaseNano,
+  type AdminStore,
+  type RequestAttemptRecord,
+  type StoredApiKey,
+  type StoredVideoRequest,
+} from "./store.js";
+import { tapExchange, type TapReadFailure } from "./usage-frames.js";
 import { estimateInputTokens, estimateOutputHoldTokens, estimateOutputTokens } from "./usage-estimate.js";
 import { assertAudioRequest, loggedRequestBody, loggedResponseBody } from "./audio.js";
 import { captureVideoJob } from "./videos.js";
@@ -63,7 +74,17 @@ type Capability =
 
 const CORE_TIMEOUT_MS = 10 * 60 * 1_000;
 
-type AuthenticatedRequest = FastifyRequest & { viateV1?: { apiKey: StoredApiKey } };
+type RequestClock = {
+  receivedAt: number;
+  abortAt: number | null;
+  abortSource: "client" | "core_timeout" | "none";
+  clientAbort: AbortController;
+  detach: () => void;
+};
+
+type AuthenticatedRequest = FastifyRequest & {
+  viateV1?: { apiKey?: StoredApiKey; clock: RequestClock };
+};
 
 export async function registerChatRoute(app: FastifyInstance, options: ChatRouteOptions): Promise<void> {
   const providers = new Map(options.providers.map((provider) => [provider.id, provider]));
@@ -73,6 +94,9 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
     if (!path.startsWith("/v1/")) {
       return;
     }
+    const clock = attachRequestClock(reply);
+    const state: NonNullable<AuthenticatedRequest["viateV1"]> = { clock };
+    (request as AuthenticatedRequest).viateV1 = state;
     const apiKey = options.authenticateClient?.(clientSecretFrom(request)) ?? null;
     if (!apiKey) {
       return viateError(reply, 401, "invalid api key");
@@ -80,7 +104,7 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
     if (!apiKey.userId) {
       return viateError(reply, 403, "api key is not bound to a user");
     }
-    (request as AuthenticatedRequest).viateV1 = { apiKey };
+    state.apiKey = apiKey;
   });
 
   app.post("/v1/chat/completions", (request, reply) =>
@@ -147,24 +171,15 @@ async function dispatch(
   options: ChatRouteOptions,
   providers: Map<string, ProviderHandler>,
 ): Promise<FastifyReply | undefined> {
-  const clientAbort = new AbortController();
-  const onReplyClose = () => {
-    if (!reply.raw.writableFinished) {
-      clientAbort.abort();
-    }
-  };
-  const cleanup = () => {
-    reply.raw.off("close", onReplyClose);
-    reply.raw.off("finish", cleanup);
-    reply.raw.off("error", cleanup);
-  };
-  reply.raw.on("close", onReplyClose);
-  reply.raw.on("finish", cleanup);
-  reply.raw.on("error", cleanup);
-
-  const signal = AbortSignal.any([clientAbort.signal, AbortSignal.timeout(CORE_TIMEOUT_MS)]);
+  const clock = requestClock(request, reply);
+  const clientAbort = clock.clientAbort;
+  const coreTimeout = AbortSignal.timeout(CORE_TIMEOUT_MS);
+  coreTimeout.addEventListener("abort", () => noteAbort(clock, "core_timeout"), { once: true });
+  const signal = AbortSignal.any([clientAbort.signal, coreTimeout]);
   const headers = pickAllowedHeaders(request.headers, INBOUND_HEADER_ALLOWLIST);
-  const startedAt = Date.now();
+  const startedAt = clock.receivedAt;
+  const requestId = randomUUID();
+  const trace = createDispatchPhaseTrace();
   const apiKey = (request as AuthenticatedRequest).viateV1?.apiKey ?? null;
   const billUserId = apiKey?.userId ?? null;
   let admitted = false;
@@ -196,6 +211,68 @@ async function dispatch(
     });
   };
 
+  const logDispatch = (input: {
+    status: number;
+    outcome: RequestLogOutcome;
+    endpoint: RequestLogEndpoint;
+    requestModel: string | null;
+    upstreamModel: string | null;
+    providerId: string | null;
+    connectionId: string | null;
+    attempts: RequestAttemptRecord[];
+    usage: RequestUsage | null;
+    usageSource?: "parser" | "estimated" | "missing";
+    ttfbMs: number | null;
+    responseBody: unknown;
+    payloadTruncated: boolean;
+    readFailure: TapReadFailure | null;
+    logError: string | null;
+  }) => {
+    const cleanupAt = Date.now();
+    options.requestLogs?.record({
+      id: requestId,
+      startedAt,
+      endedAt: clock.abortAt ?? cleanupAt,
+      endpoint: input.endpoint,
+      stream: isStreamRequest(request.body),
+      status: input.status,
+      outcome: input.outcome,
+      requestModel: input.requestModel,
+      upstreamModel: input.upstreamModel,
+      providerId: input.providerId,
+      connectionId: input.connectionId,
+      apiKeyId: apiKey?.id ?? null,
+      apiKeyPrefix: apiKey?.prefix ?? null,
+      userId: billUserId,
+      attempts: input.attempts,
+      usage: input.usage,
+      usageSource: input.usageSource,
+      error: input.logError,
+      ttfbMs: input.ttfbMs,
+      requestBody: loggedRequestBody(request.body),
+      responseBody: input.responseBody,
+      payloadTruncated: input.payloadTruncated,
+    });
+    emitAbnormalPhase(request, {
+      requestId,
+      endpoint: input.endpoint,
+      stream: isStreamRequest(request.body),
+      requestModel: input.requestModel,
+      status: input.status,
+      outcome: input.outcome,
+      startedAt,
+      abortAt: clock.abortAt,
+      cleanupAt,
+      handlerStartedAt: trace.handlerStartedAt,
+      headersAt: trace.headersAt,
+      ttfbMs: input.ttfbMs,
+      phase: trace.phase,
+      abortSource: clock.abortSource,
+      readFailure: input.readFailure,
+      attempts: input.attempts,
+    });
+  };
+
   try {
     if (capability === "listModels") {
       if (billUserId && options.store) {
@@ -203,14 +280,14 @@ async function dispatch(
       }
       const channel = keyChannel(options.store, apiKey);
       if (channel === "denied") {
-        cleanup();
+        clock.detach();
         return viateError(reply, 403, "channel not available");
       }
-      cleanup();
+      clock.detach();
       return reply.code(200).send(publicCatalogFor(options.store, channel));
     }
     if (!options.store) {
-      cleanup();
+      clock.detach();
       return viateError(reply, 404, "unknown model");
     }
     if (capability === "audioTranscriptions" || capability === "audioSpeech") {
@@ -256,7 +333,7 @@ async function dispatch(
       }
     }
     if (billUserId && options.store) {
-      billRequestId = randomUUID();
+      billRequestId = requestId;
       let reservation: { requestId: string; holdNano: number } | undefined;
       if (billedRates) {
         const estimatedInput = estimateInputTokens(request.body);
@@ -290,64 +367,92 @@ async function dispatch(
       { body: request.body, headers, signal },
       clientAbort.signal,
       options.onUpstreamAuthFailure,
-      undefined,
+      null,
       options.connectionMaxInflight,
+      trace,
     );
     ownedBody = routed.exchange.body;
     const captured = isVideoSubmit(capability)
       ? await captureVideoJob(routed.exchange, routed, options.store, apiKey, signal)
       : routed.exchange;
     ownedBody = captured.body;
-    const { exchange, tap } = tapExchange(captured, startedAt);
+    const { exchange, tap } = tapExchange(captured, startedAt, {
+      client: clientAbort.signal,
+      core: coreTimeout,
+    });
     ownedBody = exchange.body;
     const sent = sendUpstream(reply, exchange);
     ownedBody = null;
     void tap
       .then((result) => {
+        const clientAborted = clock.abortSource === "client" || result.readFailure === "client";
+        const coreTimedOut =
+          !clientAborted && (clock.abortSource === "core_timeout" || result.readFailure === "core_timeout");
+        const readFailed = !clientAborted && !coreTimedOut && result.readFailure === "upstream";
+        if (clock.abortSource === "none") {
+          if (clientAborted) {
+            noteAbort(clock, "client");
+          } else if (coreTimedOut) {
+            noteAbort(clock, "core_timeout");
+          }
+        }
+        const outcome = classifyOutcome(exchange.status, clientAborted, coreTimedOut, readFailed);
         const billed = billableUsage({
           usage: result.usage,
           status: exchange.status,
-          clientAborted: clientAbort.signal.aborted,
+          clientAborted,
           requestBody: request.body,
           responseText: result.text,
           contentType: exchange.headers["content-type"],
         });
         settle(billed.inputTokens, billed.outputTokens, billed.cacheReadTokens, billed.includePerRequest);
-        options.requestLogs?.record({
-          id: billRequestId ?? undefined,
-          startedAt,
-          endedAt: Date.now(),
-          endpoint: endpointForCapability(capability),
-          stream: isStreamRequest(request.body),
+        logDispatch({
           status: exchange.status,
-          outcome: classifyOutcome(
-            exchange.status,
-            clientAbort.signal.aborted,
-            signal.aborted && !clientAbort.signal.aborted,
-          ),
+          outcome,
+          endpoint: endpointForCapability(capability),
           requestModel: routed.requestModel,
           upstreamModel: routed.upstreamModel,
           providerId: routed.providerId,
           connectionId: routed.connectionId,
-          apiKeyId: apiKey?.id ?? null,
-          apiKeyPrefix: apiKey?.prefix ?? null,
-          userId: billUserId,
           attempts: routed.attempts,
           usage: billed.usage,
           usageSource: billed.usageSource,
-          error: exchange.status >= 400 ? `upstream ${exchange.status}` : null,
           ttfbMs: result.ttfbMs,
-          requestBody: loggedRequestBody(request.body),
           responseBody: loggedResponseBody(capability, exchange.headers["content-type"], result.responseBody),
           payloadTruncated: result.truncated,
+          readFailure: readFailed ? "upstream" : null,
+          logError: readFailed
+            ? "upstream_read_error"
+            : exchange.status >= 400
+              ? `upstream ${exchange.status}`
+              : null,
         });
       })
       .catch(() => {
         settle(0, 0);
+        const clientAborted = clock.abortSource === "client";
+        const coreTimedOut = !clientAborted && clock.abortSource === "core_timeout";
+        const readFailed = !clientAborted && !coreTimedOut;
+        logDispatch({
+          status: clientAborted ? 499 : coreTimedOut ? 504 : 500,
+          outcome: classifyOutcome(500, clientAborted, coreTimedOut, readFailed),
+          endpoint: endpointForCapability(capability),
+          requestModel: routed.requestModel,
+          upstreamModel: routed.upstreamModel,
+          providerId: routed.providerId,
+          connectionId: routed.connectionId,
+          attempts: routed.attempts,
+          usage: null,
+          ttfbMs: null,
+          responseBody: null,
+          payloadTruncated: false,
+          readFailure: readFailed ? "upstream" : null,
+          logError: clientAborted ? "aborted" : coreTimedOut ? "timeout" : "upstream_error",
+        });
       });
     return sent;
   } catch (error) {
-    cleanup();
+    clock.detach();
     if (ownedBody) {
       const body = ownedBody;
       ownedBody = null;
@@ -357,48 +462,49 @@ async function dispatch(
         // The unused upstream body may already be closed.
       }
     }
-    const aborted = clientAbort.signal.aborted || isAbortError(error);
-    if (aborted) {
+    const clientAborted = clock.abortSource === "client";
+    const timedOut = !clientAborted && clock.abortSource === "core_timeout";
+    if (clientAborted) {
       settle(estimateInputTokens(request.body), 0);
     } else {
       settle(0, 0);
     }
-    const timedOut = signal.aborted && !clientAbort.signal.aborted;
     const statusFromError =
       typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number"
         ? error.statusCode
         : undefined;
-    const status = aborted ? 499 : statusFromError ?? 500;
+    const status = clientAborted ? 499 : timedOut ? 504 : statusFromError ?? 500;
     const message = error instanceof Error ? error.message : String(error);
     const lastAttempt = error instanceof RouteError ? error.attempts.at(-1) : undefined;
+    const attempts = error instanceof RouteError ? error.attempts : [];
+    const outcome = classifyOutcome(status, clientAborted, timedOut);
     if (capability !== "listModels") {
-      options.requestLogs?.record({
-        id: billRequestId ?? undefined,
-        startedAt,
-        endedAt: Date.now(),
-        endpoint: endpointForCapability(capability),
-        stream: isStreamRequest(request.body),
+      logDispatch({
         status,
-        outcome: classifyOutcome(status, aborted, timedOut),
+        outcome,
+        endpoint: endpointForCapability(capability),
         requestModel: requestModelFrom(request.body),
         upstreamModel: lastAttempt?.upstreamModel ?? null,
         providerId: lastAttempt?.providerId ?? null,
         connectionId: lastAttempt?.connectionId ?? null,
-        apiKeyId: apiKey?.id ?? null,
-        apiKeyPrefix: apiKey?.prefix ?? null,
-        userId: billUserId,
-        attempts: error instanceof RouteError ? error.attempts : [],
+        attempts,
         usage: null,
-        error: aborted ? "aborted" : message,
         ttfbMs: null,
-        requestBody: loggedRequestBody(request.body),
         responseBody: null,
         payloadTruncated: false,
+        readFailure: null,
+        logError: redactLogError(message),
       });
     }
-    if (clientAbort.signal.aborted || isAbortError(error)) {
+    if (clientAborted) {
       if (!reply.sent) {
         return reply.code(499).send();
+      }
+      return;
+    }
+    if (timedOut) {
+      if (!reply.sent) {
+        return viateError(reply, 504, "upstream request failed");
       }
       return;
     }
@@ -414,7 +520,7 @@ function isVideoSubmit(capability: Capability): boolean {
 }
 
 function userBalance(request: FastifyRequest, reply: FastifyReply, options: ChatRouteOptions): FastifyReply {
-  const userId = (request as AuthenticatedRequest).viateV1?.apiKey.userId;
+  const userId = (request as AuthenticatedRequest).viateV1?.apiKey?.userId;
   const user = userId ? options.store?.getUser(userId) ?? null : null;
   if (!user) {
     return viateError(reply, 404, "user not found");
@@ -460,14 +566,28 @@ async function pollVideo(
       { body, headers: pickAllowedHeaders(request.headers, INBOUND_HEADER_ALLOWLIST), signal },
       { connectionId: job.connectionId, providerId: job.providerId, credentials },
     );
-    const { exchange, tap } = tapExchange(upstream, startedAt);
+    const { exchange, tap } = tapExchange(upstream, startedAt, { core: signal });
     const sent = sendUpstream(reply, exchange);
     void tap
       .then((result) => {
+        const aborted = result.readFailure === "client";
+        const timedOut = !aborted && result.readFailure === "core_timeout";
+        const readFailed = result.readFailure === "upstream";
         recordVideoResult(options, job, apiKey, {
           startedAt,
           status: exchange.status,
-          error: exchange.status >= 400 ? `upstream ${exchange.status}` : null,
+          aborted,
+          timedOut,
+          readFailed,
+          error: aborted
+            ? "aborted"
+            : timedOut
+              ? "timeout"
+              : readFailed
+                ? "upstream_read_error"
+                : exchange.status >= 400
+                  ? `upstream ${exchange.status}`
+                  : null,
           ttfbMs: result.ttfbMs,
           requestBody: body,
           responseBody: loggedResponseBody("videoResult", exchange.headers["content-type"], result.responseBody),
@@ -507,6 +627,9 @@ function recordVideoResult(
     requestBody: unknown;
     responseBody: unknown;
     payloadTruncated: boolean;
+    aborted?: boolean;
+    timedOut?: boolean;
+    readFailed?: boolean;
   },
 ): void {
   options.requestLogs?.record({
@@ -515,7 +638,7 @@ function recordVideoResult(
     endpoint: "videos.result",
     stream: false,
     status: event.status,
-    outcome: classifyOutcome(event.status, false, false),
+    outcome: classifyOutcome(event.status, event.aborted === true, event.timedOut === true, event.readFailed === true),
     requestModel: job.modelId,
     upstreamModel: job.modelId,
     providerId: job.providerId,
@@ -590,8 +713,59 @@ function viateError(reply: FastifyReply, status: number, message: string): Fasti
   return reply.code(status).send({ error: { message, type: "viate_error" } });
 }
 
-function isAbortError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
+function emitAbnormalPhase(
+  request: FastifyRequest,
+  input: Omit<AbnormalPhaseInput, "reqId">,
+): void {
+  const fields = buildAbnormalPhaseLog({ ...input, reqId: request.id });
+  if (!fields) {
+    return;
+  }
+  request.log.warn(fields, "request phase");
+}
+
+function attachRequestClock(reply: FastifyReply): RequestClock {
+  const clock: RequestClock = {
+    receivedAt: Date.now(),
+    abortAt: null,
+    abortSource: "none",
+    clientAbort: new AbortController(),
+    detach: () => {},
+  };
+  const onClose = () => {
+    if (!reply.raw.writableFinished) {
+      noteAbort(clock, "client");
+      clock.clientAbort.abort();
+    }
+  };
+  const detach = () => {
+    reply.raw.off("close", onClose);
+    reply.raw.off("finish", detach);
+    reply.raw.off("error", detach);
+  };
+  clock.detach = detach;
+  reply.raw.on("close", onClose);
+  reply.raw.on("finish", detach);
+  reply.raw.on("error", detach);
+  return clock;
+}
+
+function noteAbort(clock: RequestClock, source: "client" | "core_timeout"): void {
+  if (clock.abortAt !== null) {
+    return;
+  }
+  clock.abortAt = Date.now();
+  clock.abortSource = source;
+}
+
+function requestClock(request: FastifyRequest, reply: FastifyReply): RequestClock {
+  const state = (request as AuthenticatedRequest).viateV1;
+  if (state?.clock) {
+    return state.clock;
+  }
+  const clock = attachRequestClock(reply);
+  (request as AuthenticatedRequest).viateV1 = { apiKey: state?.apiKey, clock };
+  return clock;
 }
 
 function billableUsage(input: {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { HttpExchange, ProviderConnection, ProviderHandler } from "@viateai/sdk";
 import { resolvePublishedMembers } from "./catalog.js";
-import { redactLogError } from "./request-logs.js";
+import { redactLogError, type RequestWaitPhase } from "./request-logs.js";
 import type { AdminStore, PublishedMember, RequestAttemptRecord } from "./store.js";
 
 const STICKY_TTL_MS = 15 * 60 * 1000;
@@ -51,6 +51,16 @@ export class RouteError extends Error {
   }
 }
 
+export type DispatchPhaseTrace = {
+  handlerStartedAt: number | null;
+  headersAt: number | null;
+  phase: RequestWaitPhase;
+};
+
+export function createDispatchPhaseTrace(): DispatchPhaseTrace {
+  return { handlerStartedAt: null, headersAt: null, phase: "before_handler" };
+}
+
 export function resetRoutingStateForTests(): void {
   stickyMap.clear();
   connectionEpoch += 1;
@@ -96,6 +106,7 @@ export async function dispatchRouted(
   onAuthFailure?: (connectionId: string) => void,
   allowedProviderIds?: ReadonlySet<string> | null,
   connectionMaxInflight = DEFAULT_CONNECTION_MAX_INFLIGHT,
+  trace?: DispatchPhaseTrace,
 ): Promise<RoutedResult> {
   const requestModel = requestModelFromBody(request.body);
   const published = resolvePublishedMembers(store, requestModel, providers.keys());
@@ -130,6 +141,8 @@ export async function dispatchRouted(
   let skippedFull = 0;
   let lastExchange: HttpExchange | undefined;
   let lastMember: PublishedMember | undefined;
+  let surfacedHeadersAt: number | null = null;
+  let surfacedHandlerStartedAt: number | null = null;
   const attempts: RequestAttemptRecord[] = [];
   const limit =
     Number.isInteger(connectionMaxInflight) && connectionMaxInflight > 0
@@ -159,7 +172,7 @@ export async function dispatchRouted(
       if (clientAbort.aborted) {
         dropHeld();
         await pendingDiscard;
-        throw abortedError();
+        throw new RouteError(499, "aborted", attempts);
       }
       const handler = providers.get(member.providerId)?.[capability];
       if (!handler) {
@@ -179,55 +192,65 @@ export async function dispatchRouted(
         credentials: member.credentials,
       };
       const attemptStarted = Date.now();
+      if (trace) {
+        trace.handlerStartedAt = attemptStarted;
+        trace.headersAt = null;
+        trace.phase = "waiting_headers";
+      }
       let leased = false;
       let current: HttpExchange | undefined;
       try {
-        const upstream = holdConnection(
-          await handler(
-            {
-              body: rewriteBody(request.body, member.modelId, capability),
-              headers: request.headers,
-              signal: request.signal,
-            },
-            connection,
-          ),
-          release,
+        const upstream = await handler(
+          {
+            body: rewriteBody(request.body, member.modelId, capability),
+            headers: request.headers,
+            signal: request.signal,
+          },
+          connection,
         );
+        const headersAt = Date.now();
+        if (trace) {
+          trace.headersAt = headersAt;
+          trace.phase = "waiting_first_byte";
+        }
+        const held = holdConnection(upstream, release);
         // `current` owns the body until it is handed to lastExchange or the caller.
         // A retryable status does not free the slot. holdConnection releases only after cancel or read.
         leased = true;
-        current = upstream;
+        current = held;
         attempts.push({
           seq: attempts.length + 1,
           providerId: member.providerId,
           connectionId: member.connectionId,
-          upstreamModel: reportedUpstreamModel(upstream, member.modelId),
-          status: upstream.status,
+          upstreamModel: reportedUpstreamModel(held, member.modelId),
+          status: held.status,
           durationMs: Date.now() - attemptStarted,
-          error: upstream.status >= 400 ? `upstream ${upstream.status}` : null,
+          error: held.status >= 400 ? `upstream ${held.status}` : null,
         });
-        if (isTerminalClientError(upstream.status)) {
+        if (isTerminalClientError(held.status)) {
           dropHeld();
           await pendingDiscard;
           current = undefined;
-          return routed(upstream, requestModel, member, attempts);
+          return routed(held, requestModel, member, attempts);
         }
-        if (isRetryableStatus(upstream.status)) {
-          if (upstream.status === 401 || upstream.status === 403) {
+        if (isRetryableStatus(held.status)) {
+          if (held.status === 401 || held.status === 403) {
             onAuthFailure?.(member.connectionId);
           }
-          lastError = `upstream ${upstream.status}`;
+          lastError = `upstream ${held.status}`;
           dropHeld();
           await pendingDiscard;
-          lastExchange = upstream;
+          lastExchange = held;
           current = undefined;
           lastMember = member;
+          surfacedHeadersAt = headersAt;
+          surfacedHandlerStartedAt = attemptStarted;
           if (hash && stickyConnectionId === member.connectionId) {
             clearStickyBinding(hash);
           }
           continue;
         }
-        if (upstream.status >= 200 && upstream.status < 300) {
+        if (held.status >= 200 && held.status < 300) {
           dropHeld();
           await pendingDiscard;
           store.setLkgp(requestModel, member.providerId, member.connectionId);
@@ -235,12 +258,12 @@ export async function dispatchRouted(
             recordStickyBinding(hash, member.connectionId);
           }
           current = undefined;
-          return routed(upstream, requestModel, member, attempts);
+          return routed(held, requestModel, member, attempts);
         }
         dropHeld();
         await pendingDiscard;
         current = undefined;
-        return routed(upstream, requestModel, member, attempts);
+        return routed(held, requestModel, member, attempts);
       } catch (error) {
         if (current) {
           const orphan = current;
@@ -250,9 +273,20 @@ export async function dispatchRouted(
           release();
         }
         if (clientAbort.aborted || (isAbortError(error) && clientAbort.aborted)) {
+          // handler() was entered. Keep this attempt so a client abort is not stored
+          // as attempt_count=0 / provider_id=null. Abort before the call stays empty.
+          attempts.push({
+            seq: attempts.length + 1,
+            providerId: member.providerId,
+            connectionId: member.connectionId,
+            upstreamModel: member.modelId,
+            status: null,
+            durationMs: Date.now() - attemptStarted,
+            error: "aborted",
+          });
           dropHeld();
           await pendingDiscard;
-          throw error;
+          throw new RouteError(499, "aborted", attempts);
         }
         lastError = error instanceof Error ? error.message : String(error);
         attempts.push({
@@ -278,6 +312,13 @@ export async function dispatchRouted(
     if (lastExchange) {
       const exchange = lastExchange;
       lastExchange = undefined;
+      // The exchange we return belongs to the earlier attempt. The failed attempt
+      // overwrote both timestamps; put them back together.
+      if (trace) {
+        trace.handlerStartedAt = surfacedHandlerStartedAt;
+        trace.headersAt = surfacedHeadersAt;
+        trace.phase = surfacedHeadersAt === null ? "waiting_headers" : "waiting_first_byte";
+      }
       return routed(exchange, requestModel, lastMember, attempts);
     }
     throw new RouteError(503, `no healthy connection served the model: ${lastError}`, attempts);
@@ -506,8 +547,4 @@ function isTerminalClientError(status: number): boolean {
 
 function isAbortError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
-}
-
-function abortedError(): Error {
-  return Object.assign(new Error("aborted"), { name: "AbortError" });
 }

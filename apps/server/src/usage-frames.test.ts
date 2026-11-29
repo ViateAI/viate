@@ -174,6 +174,77 @@ describe("tapExchange", () => {
     assert.equal(result.usage, null);
   });
 
+  it("marks an upstream read error without keeping the error text", async () => {
+    const marker = "response-body-marker";
+    const { exchange, tap } = tapExchange({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: new ReadableStream({
+        start(controller) {
+          controller.error(new Error(`reset ${marker} crate-77b1`));
+        },
+      }),
+    });
+    await new Response(exchange.body).text().catch(() => undefined);
+    const result = await tap;
+    assert.equal(result.readFailure, "upstream");
+    assert.equal(result.ttfbMs, null);
+    assert.equal(JSON.stringify(result).includes(marker), false);
+    assert.equal(JSON.stringify(result).includes("crate-77b1"), false);
+  });
+
+  it("marks client abort and core timeout separately from a normal end", async () => {
+    const client = new AbortController();
+    const clientTap = tapExchange(
+      {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+        body: new ReadableStream({
+          start(controller) {
+            const fail = () => controller.error(Object.assign(new Error("secret-client-body"), { name: "AbortError" }));
+            if (client.signal.aborted) {
+              fail();
+            } else {
+              client.signal.addEventListener("abort", fail, { once: true });
+            }
+          },
+        }),
+      },
+      Date.now(),
+      { client: client.signal },
+    );
+    client.abort();
+    await new Response(clientTap.exchange.body).text().catch(() => undefined);
+    assert.equal((await clientTap.tap).readFailure, "client");
+
+    const core = AbortSignal.abort();
+    const coreTap = tapExchange(
+      {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+        body: new ReadableStream({
+          start(controller) {
+            controller.error(Object.assign(new Error("secret-timeout-body"), { name: "TimeoutError" }));
+          },
+        }),
+      },
+      Date.now(),
+      { core },
+    );
+    await new Response(coreTap.exchange.body).text().catch(() => undefined);
+    const coreResult = await coreTap.tap;
+    assert.equal(coreResult.readFailure, "core_timeout");
+    assert.equal(JSON.stringify(coreResult).includes("secret-timeout-body"), false);
+
+    const eof = tapExchange({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: streamOf(`{"ok":true}`),
+    });
+    await new Response(eof.exchange.body).text();
+    assert.equal((await eof.tap).readFailure, null);
+  });
+
   it("cancels the source when the client stream is cancelled and finishes the tap", async () => {
     let cancels = 0;
     const { promise: released, resolve: finishCancel } = Promise.withResolvers<void>();

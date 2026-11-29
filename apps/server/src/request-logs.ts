@@ -2,7 +2,7 @@ import { mkdir, open, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { redactInstallerOutput } from "@viateai/plugin-manager";
 import type { RequestUsage } from "@viateai/sdk";
-import { PAYLOAD_MAX_BYTES } from "./usage-frames.js";
+import { PAYLOAD_MAX_BYTES, type TapReadFailure } from "./usage-frames.js";
 import type {
   AdminStore,
   RequestAttemptRecord,
@@ -100,12 +100,20 @@ export function endpointForCapability(
   return "responses";
 }
 
-export function classifyOutcome(status: number, aborted: boolean, timedOut: boolean): RequestLogOutcome {
+export function classifyOutcome(
+  status: number,
+  aborted: boolean,
+  timedOut: boolean,
+  readFailed = false,
+): RequestLogOutcome {
   if (aborted) {
     return "aborted";
   }
   if (timedOut) {
     return "timeout";
+  }
+  if (readFailed) {
+    return "upstream_error";
   }
   if (status >= 200 && status < 300) {
     return "success";
@@ -117,6 +125,136 @@ export function classifyOutcome(status: number, aborted: boolean, timedOut: bool
     return "client_error";
   }
   return "upstream_error";
+}
+
+export type RequestWaitPhase =
+  | "before_handler"
+  | "waiting_headers"
+  | "waiting_first_byte"
+  | "streaming";
+
+export type RequestAbortSource = "client" | "core_timeout" | "none";
+
+export type AbnormalPhaseInput = {
+  requestId: string;
+  reqId: string;
+  endpoint: RequestLogEndpoint;
+  stream: boolean;
+  requestModel: string | null;
+  status: number;
+  outcome: RequestLogOutcome;
+  startedAt: number;
+  abortAt: number | null;
+  cleanupAt: number;
+  handlerStartedAt: number | null;
+  headersAt: number | null;
+  ttfbMs: number | null;
+  phase: RequestWaitPhase;
+  abortSource: RequestAbortSource;
+  readFailure: TapReadFailure | null;
+  attempts: RequestAttemptRecord[];
+};
+
+export type AbnormalPhaseLog = {
+  requestId: string;
+  reqId: string;
+  endpoint: RequestLogEndpoint;
+  stream: boolean;
+  requestModel: string | null;
+  status: number;
+  outcome: RequestLogOutcome;
+  receivedAt: string;
+  handlerStartMs: number | null;
+  headersMs: number | null;
+  ttfbMs: number | null;
+  durationMs: number;
+  cleanupMs: number;
+  abortedAtMs: number | null;
+  phase: RequestWaitPhase;
+  abortSource: RequestAbortSource;
+  attempts: Array<{
+    providerId: string;
+    connectionId: string;
+    upstreamModel: string | null;
+    status: number | null;
+    durationMs: number;
+  }>;
+  error: string | null;
+};
+
+export function buildAbnormalPhaseLog(input: AbnormalPhaseInput): AbnormalPhaseLog | null {
+  if (input.outcome === "success") {
+    return null;
+  }
+  const terminalAt = input.abortAt ?? input.cleanupAt;
+  const handlerStartMs = input.handlerStartedAt === null ? null : input.handlerStartedAt - input.startedAt;
+  const headersMs = input.headersAt === null ? null : input.headersAt - input.startedAt;
+  const phase: RequestWaitPhase =
+    input.phase === "waiting_first_byte" && input.ttfbMs !== null ? "streaming" : input.phase;
+  return {
+    requestId: input.requestId,
+    reqId: input.reqId,
+    endpoint: input.endpoint,
+    stream: input.stream,
+    requestModel: input.requestModel,
+    status: input.status,
+    outcome: input.outcome,
+    receivedAt: new Date(input.startedAt).toISOString(),
+    handlerStartMs,
+    headersMs,
+    ttfbMs: input.ttfbMs,
+    durationMs: Math.max(0, terminalAt - input.startedAt),
+    cleanupMs: Math.max(0, input.cleanupAt - input.startedAt),
+    abortedAtMs: input.abortAt === null ? null : Math.max(0, input.abortAt - input.startedAt),
+    phase,
+    abortSource: input.abortSource,
+    attempts: input.attempts.map((attempt) => ({
+      providerId: attempt.providerId,
+      connectionId: attempt.connectionId,
+      upstreamModel: attempt.upstreamModel,
+      status: attempt.status,
+      durationMs: attempt.durationMs,
+    })),
+    error: fixedPhaseError(input),
+  };
+}
+
+export function fixedPhaseError(input: {
+  abortSource: RequestAbortSource;
+  outcome: RequestLogOutcome;
+  status: number;
+  readFailure: TapReadFailure | null;
+}): string | null {
+  if (input.abortSource === "client" || input.outcome === "aborted") {
+    return "aborted";
+  }
+  if (input.abortSource === "core_timeout" || input.outcome === "timeout") {
+    return "timeout";
+  }
+  if (input.readFailure === "upstream") {
+    return "upstream_read_error";
+  }
+  if (input.outcome === "success") {
+    return null;
+  }
+  if (input.outcome === "auth_error") {
+    return "auth_error";
+  }
+  if (input.outcome === "client_error") {
+    return "client_error";
+  }
+  if (
+    input.outcome === "upstream_error" &&
+    Number.isInteger(input.status) &&
+    input.status >= 400 &&
+    input.status <= 599
+  ) {
+    return `upstream ${input.status}`;
+  }
+  if (input.outcome === "upstream_error") {
+    return "upstream_error";
+  }
+  return "gateway_error";
 }
 
 export function requestModelFrom(body: unknown): string | null {
@@ -183,6 +321,7 @@ export function redactLogError(error: string | null | undefined): string | null 
 
 function redactSensitive(text: string): string {
   return redactInstallerOutput(text)
+    .replace(/\b(?:authorization|api[_-]?key)\s*[:=]\s*(?:bearer\s+)?\S+/gi, "[redacted]")
     .replace(/bearer\s+\S+/gi, "bearer [redacted]")
     .replace(/\b(?:sk|key|tok|api[_-]?key)[-_][A-Za-z0-9_-]{6,}\b/gi, "[redacted]")
     .replace(/\b(?:token|password|secret)\s*[:=]\s*\S+/gi, "[redacted]")

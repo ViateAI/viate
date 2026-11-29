@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { HttpExchange, ProviderHandler } from "@viateai/sdk";
 import {
+  createDispatchPhaseTrace,
   connectionInflightCount,
   deriveMessageHash,
   dispatchRouted,
   orderPool,
+  resetRoutingStateForTests,
   RouteError,
 } from "./routing.js";
 import type { AdminStore, PublishedMember } from "./store.js";
@@ -650,6 +652,209 @@ describe("dispatchRouted", () => {
     assert.equal(connectionInflightCount("lkgp-slot"), 1);
     await pending;
     assert.equal(connectionInflightCount("lkgp-slot"), 0);
+  });
+
+  it("does not record an attempt when the client aborts before any handler", async () => {
+    resetRoutingStateForTests();
+    let called = false;
+    const trace = createDispatchPhaseTrace();
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () =>
+        dispatchRouted(
+          catalogStore([member("conn-1")]),
+          new Map<string, ProviderHandler>([
+            [
+              "openai-compatible",
+              {
+                id: "openai-compatible",
+                async responses() {
+                  called = true;
+                  return { status: 200, headers: {}, body: null };
+                },
+              },
+            ],
+          ]),
+          "responses",
+          { body: { model: "gpt-4o" }, headers: {}, signal: AbortSignal.timeout(1_000) },
+          controller.signal,
+          undefined,
+          null,
+          undefined,
+          trace,
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof RouteError);
+        assert.equal(error.attempts.length, 0);
+        assert.equal(error.statusCode, 499);
+        return true;
+      },
+    );
+    assert.equal(called, false);
+    assert.equal(trace.phase, "before_handler");
+    assert.equal(trace.handlerStartedAt, null);
+    assert.equal(trace.headersAt, null);
+  });
+
+  it("records the in-flight attempt when the client aborts while waiting for headers", async () => {
+    resetRoutingStateForTests();
+    const controller = new AbortController();
+    const trace = createDispatchPhaseTrace();
+    const pending = dispatchRouted(
+      catalogStore([member("conn-1")]),
+      new Map<string, ProviderHandler>([
+        [
+          "openai-compatible",
+          {
+            id: "openai-compatible",
+            async responses() {
+              const { promise, reject } = Promise.withResolvers<never>();
+              const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+              if (controller.signal.aborted) {
+                abort();
+              } else {
+                controller.signal.addEventListener("abort", abort, { once: true });
+              }
+              await promise;
+              return { status: 200, headers: {}, body: null };
+            },
+          },
+        ],
+      ]),
+      "responses",
+      { body: { model: "gpt-4o" }, headers: {}, signal: controller.signal },
+      controller.signal,
+      undefined,
+      null,
+      undefined,
+      trace,
+    );
+    controller.abort();
+    await assert.rejects(pending, (error: unknown) => {
+      assert.ok(error instanceof RouteError);
+      assert.equal(error.attempts.length, 1);
+      assert.equal(error.attempts[0]?.providerId, "openai-compatible");
+      assert.equal(error.attempts[0]?.connectionId, "conn-1");
+      assert.equal(error.attempts[0]?.upstreamModel, "gpt-4o");
+      assert.equal(error.attempts[0]?.status, null);
+      assert.equal(error.attempts[0]?.error, "aborted");
+      assert.ok((error.attempts[0]?.durationMs ?? -1) >= 0);
+      return true;
+    });
+    assert.equal(trace.phase, "waiting_headers");
+    assert.equal(trace.headersAt, null);
+    assert.equal(typeof trace.handlerStartedAt, "number");
+  });
+
+  it("keeps earlier attempts when the client aborts the next wait", async () => {
+    resetRoutingStateForTests();
+    const controller = new AbortController();
+    let secondEntered = false;
+    const pending = dispatchRouted(
+      catalogStore([member("bad", "first"), member("good", "second")]),
+      new Map<string, ProviderHandler>([
+        [
+          "first",
+          {
+            id: "first",
+            async responses() {
+              return { status: 503, headers: {}, body: null };
+            },
+          },
+        ],
+        [
+          "second",
+          {
+            id: "second",
+            async responses() {
+              secondEntered = true;
+              const { promise, reject } = Promise.withResolvers<never>();
+              const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+              if (controller.signal.aborted) {
+                abort();
+              } else {
+                controller.signal.addEventListener("abort", abort, { once: true });
+              }
+              await promise;
+              return { status: 200, headers: {}, body: null };
+            },
+          },
+        ],
+      ]),
+      "responses",
+      { body: { model: "gpt-4o" }, headers: {}, signal: controller.signal },
+      controller.signal,
+    );
+    const deadline = Date.now() + 1_000;
+    while (!secondEntered) {
+      if (Date.now() >= deadline) {
+        throw new Error("second handler was not entered");
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setImmediate(resolve);
+      await promise;
+    }
+    controller.abort();
+    await assert.rejects(pending, (error: unknown) => {
+      assert.ok(error instanceof RouteError);
+      assert.equal(error.attempts.length, 2);
+      assert.equal(error.attempts[0]?.connectionId, "bad");
+      assert.equal(error.attempts[0]?.status, 503);
+      assert.equal(error.attempts[1]?.connectionId, "good");
+      assert.equal(error.attempts[1]?.status, null);
+      assert.equal(error.attempts[1]?.error, "aborted");
+      return true;
+    });
+  });
+
+  it("restores both timestamps from the attempt whose response is returned", async (t) => {
+    // Date is the production clock. Advance it inside the first attempt so the
+    // selected attempt cannot share a millisecond with the attempt that throws.
+    t.mock.timers.enable({ apis: ["Date"] });
+    resetRoutingStateForTests();
+    const trace = createDispatchPhaseTrace();
+    let secondStarted = 0;
+    const routed = await dispatchRouted(
+      catalogStore([member("bad", "first"), member("good", "second")]),
+      new Map<string, ProviderHandler>([
+        [
+          "first",
+          {
+            id: "first",
+            async responses() {
+              t.mock.timers.tick(5);
+              return { status: 503, headers: {}, body: null };
+            },
+          },
+        ],
+        [
+          "second",
+          {
+            id: "second",
+            async responses() {
+              secondStarted = Date.now();
+              throw new Error('{"input":"phase-secret-prompt","credential":"crate-77b1"}');
+            },
+          },
+        ],
+      ]),
+      "responses",
+      { body: { model: "gpt-4o" }, headers: {}, signal: AbortSignal.timeout(1_000) },
+      AbortSignal.timeout(1_000),
+      undefined,
+      null,
+      undefined,
+      trace,
+    );
+    assert.equal(routed.connectionId, "bad");
+    assert.equal(routed.exchange.status, 503);
+    assert.equal(trace.phase, "waiting_first_byte");
+    assert.equal(typeof trace.handlerStartedAt, "number");
+    assert.equal(typeof trace.headersAt, "number");
+    assert.ok((trace.handlerStartedAt ?? 0) <= (trace.headersAt ?? 0));
+    assert.ok((trace.headersAt ?? 0) <= secondStarted);
+    assert.ok((trace.handlerStartedAt ?? 0) < secondStarted);
   });
 });
 
