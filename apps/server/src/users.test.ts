@@ -8,8 +8,9 @@ import { after, before, describe, it } from "node:test";
 import { parseOpenAIChatUsage, type JsonPostRequest, type ProviderConnection, type ProviderHandler } from "@viateai/sdk";
 import type { PluginOperator } from "./admin.js";
 import { buildApp, type App } from "./app.js";
+import { loadConfig } from "./config.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
-import { resetRoutingStateForTests } from "./routing.js";
+import { connectionInflightCount, resetRoutingStateForTests } from "./routing.js";
 import { AdminStore, type RequestLogRecord } from "./store.js";
 
 const ORIGIN = "http://localhost:80";
@@ -114,7 +115,7 @@ describe("AdminStore users", { concurrency: false }, () => {
     });
   });
 
-  it("blocks admission at balance 0, at eight in-flight calls, and when the user is disabled", () => {
+  it("blocks admission at balance 0, at twenty in-flight calls, and when the user is disabled", () => {
     const user = store.createUser({ email: "admit@example.com", name: "Admit", password: "password1" });
     assert.throws(
       () => store.admitUser(user.id),
@@ -123,10 +124,10 @@ describe("AdminStore users", { concurrency: false }, () => {
     );
 
     store.grantUsd(user.id, "1.00");
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       store.admitUser(user.id);
     }
-    assert.equal(readInflight(dataDir, user.id), 8);
+    assert.equal(readInflight(dataDir, user.id), 20);
     assert.throws(
       () => store.admitUser(user.id),
       (error: unknown) =>
@@ -140,7 +141,7 @@ describe("AdminStore users", { concurrency: false }, () => {
         statusCode(error) === 429 && error instanceof Error && error.message === "too many requests in flight",
     );
 
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       store.settleUsage({
         userId: user.id,
         requestId: `admit-release-${i}`,
@@ -1031,6 +1032,494 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
     }
   });
 
+  it("admits 20 in-flight /v1 calls when the user cap is unset and rejects the 21st", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "viate-users-cap20-"));
+    const capped = await AdminStore.open(dir);
+    const limits = loadConfig({ VIATE_DATA_DIR: dir });
+    assert.equal(limits.userMaxInflight, 20);
+    assert.equal(limits.connectionMaxInflight, 8);
+    publishDemo(capped);
+    const user = capped.createUser({ email: "cap20@example.com", name: "Cap20", password: "password1" });
+    capped.grantUsd(user.id, "5.00");
+    const secret = capped.createApiKey("cap20", user.id).secret;
+    const calls = { n: 0 };
+    const cappedApp = await buildApp({
+      logger: false,
+      providers: [hangingProvider(calls, 200)],
+      store: capped,
+      modelPrices: demoModelPrices(),
+      userMaxInflight: limits.userMaxInflight,
+      connectionMaxInflight: 40,
+    });
+    const controllers: AbortController[] = [];
+    const pending: Array<Promise<unknown>> = [];
+    try {
+      await cappedApp.listen({ host: "127.0.0.1", port: 0 });
+      const url = listenUrl(cappedApp, "/v1/chat/completions");
+      for (let i = 0; i < 20; i += 1) {
+        const controller = new AbortController();
+        controllers.push(controller);
+        pending.push(postChat(url, secret, controller.signal));
+      }
+      await waitUntil(() => calls.n >= 20);
+      const denied = await postChat(url, secret);
+      assert.equal(denied.status, 429);
+      assert.deepEqual(await denied.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(calls.n, 20);
+      assert.equal(readInflight(dir, user.id), 20);
+    } finally {
+      for (const controller of controllers) {
+        controller.abort();
+      }
+      await Promise.allSettled(pending);
+      await stopHungApp(cappedApp, capped, dir, user.id);
+    }
+  });
+
+  it("shares a published connection across users and refunds a blocked user", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "viate-users-conn-8-"));
+    const capped = await AdminStore.open(dir);
+    const limits = loadConfig({ VIATE_DATA_DIR: dir });
+    assert.equal(limits.connectionMaxInflight, 8);
+    const firstId = publishDemo(capped);
+    const secondId = publishDemo(capped);
+    const userA = capped.createUser({ email: "conn8-a@example.com", name: "ConnA", password: "password1" });
+    const userB = capped.createUser({ email: "conn8-b@example.com", name: "ConnB", password: "password1" });
+    capped.grantUsd(userA.id, "5.00");
+    capped.grantUsd(userB.id, "5.00");
+    const secretA = capped.createApiKey("conn8-a", userA.id).secret;
+    const secretB = capped.createApiKey("conn8-b", userB.id).secret;
+    const calls = { n: 0 };
+    const seen: string[] = [];
+    const cappedApp = await buildApp({
+      logger: false,
+      providers: [hangingProvider(calls, 200, seen)],
+      store: capped,
+      modelPrices: demoModelPrices(),
+      userMaxInflight: 100,
+      connectionMaxInflight: limits.connectionMaxInflight,
+    });
+    const controllers: AbortController[] = [];
+    const pending: Array<Promise<unknown>> = [];
+    try {
+      await cappedApp.listen({ host: "127.0.0.1", port: 0 });
+      const url = listenUrl(cappedApp, "/v1/chat/completions");
+      for (let i = 0; i < 8; i += 1) {
+        const controller = new AbortController();
+        controllers.push(controller);
+        pending.push(postChat(url, secretA, controller.signal));
+      }
+      await waitUntil(() => seen.length >= 8 && new Set(seen.slice(0, 8)).size === 1 && readInflight(dir, userA.id) === 8);
+      const occupied = seen[0] ?? "";
+      const other = occupied === firstId ? secondId : firstId;
+      assert.equal(connectionInflightCount(occupied), 8);
+      assert.equal(connectionInflightCount(other), 0);
+      const controllerB = new AbortController();
+      controllers.push(controllerB);
+      pending.push(postChat(url, secretB, controllerB.signal));
+      await waitUntil(() => seen.length >= 9 && seen[8] === other && readInflight(dir, userB.id) === 1);
+      assert.equal(connectionInflightCount(other), 1);
+      for (let i = 0; i < 7; i += 1) {
+        const controller = new AbortController();
+        controllers.push(controller);
+        pending.push(postChat(url, secretA, controller.signal));
+      }
+      await waitUntil(() => connectionInflightCount(other) === 8 && seen.length === 16 && readInflight(dir, userA.id) === 15);
+      const balance = readBalanceNano(dir, userB.id);
+      const holds = countHolds(dir, userB.id);
+      const inflight = readInflight(dir, userB.id);
+      const denied = await postChat(url, secretB);
+      assert.equal(denied.status, 429);
+      assert.deepEqual(await denied.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(calls.n, 16);
+      assert.equal(seen.length, 16);
+      assert.equal(readInflight(dir, userB.id), inflight);
+      assert.equal(countHolds(dir, userB.id), holds);
+      assert.equal(readBalanceNano(dir, userB.id), balance);
+      assert.equal(connectionInflightCount(occupied), 8);
+      assert.equal(connectionInflightCount(other), 8);
+      const logs = await waitForLogs(
+        capped,
+        (rows) => rows.some((row) => row.userId === userB.id && row.status === 429),
+      );
+      const row = logs.find((entry) => entry.userId === userB.id && entry.status === 429);
+      assert.equal(row?.outcome, "client_error");
+      assert.equal(row?.error, "too many requests in flight");
+    } finally {
+      for (const controller of controllers) {
+        controller.abort();
+      }
+      await Promise.allSettled(pending);
+      cappedApp.server.closeAllConnections();
+      await waitUntil(() => readInflight(dir, userA.id) === 0 && readInflight(dir, userB.id) === 0);
+      await stopHungApp(cappedApp, capped, dir, userA.id);
+    }
+  });
+
+  it("keeps a connection slot while a forwarded 503 body is open", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "viate-users-conn-503-"));
+    const capped = await AdminStore.open(dir);
+    const connectionId = publishDemo(capped);
+    const user = capped.createUser({ email: "conn503@example.com", name: "Conn503", password: "password1" });
+    capped.grantUsd(user.id, "5.00");
+    const secret = capped.createApiKey("conn503", user.id).secret;
+    const broke = capped.createUser({ email: "conn503-broke@example.com", name: "Broke", password: "password1" });
+    const brokeSecret = capped.createApiKey("broke", broke.id).secret;
+    const disabled = capped.createUser({ email: "conn503-off@example.com", name: "Off", password: "password1" });
+    capped.grantUsd(disabled.id, "1.00");
+    capped.updateUser(disabled.id, { status: "disabled" });
+    const disabledSecret = capped.createApiKey("off", disabled.id).secret;
+    const calls = { n: 0 };
+    const cappedApp = await buildApp({
+      logger: false,
+      providers: [hangingProvider(calls, 503)],
+      store: capped,
+      modelPrices: demoModelPrices(),
+      userMaxInflight: 20,
+      connectionMaxInflight: 1,
+    });
+    const controller = new AbortController();
+    let first: Promise<Response> | undefined;
+    try {
+      await cappedApp.listen({ host: "127.0.0.1", port: 0 });
+      const url = listenUrl(cappedApp, "/v1/chat/completions");
+      const empty = await postChat(url, brokeSecret);
+      assert.equal(empty.status, 402);
+      assert.deepEqual(await empty.json(), {
+        error: { message: "insufficient balance", type: "viate_error" },
+      });
+      const blocked = await postChat(url, disabledSecret);
+      assert.equal(blocked.status, 403);
+      assert.deepEqual(await blocked.json(), {
+        error: { message: "user disabled", type: "viate_error" },
+      });
+      assert.equal(calls.n, 0);
+
+      let openedStatus = 0;
+      first = postChat(url, secret, controller.signal).then((response) => {
+        openedStatus = response.status;
+        return response;
+      });
+      await waitUntil(() => calls.n === 1 && connectionInflightCount(connectionId) === 1 && openedStatus === 503);
+      const balance = readBalanceNano(dir, user.id);
+      assert.equal(readInflight(dir, user.id), 1);
+      assert.equal(countHolds(dir, user.id), 1);
+      const denied = await postChat(url, secret);
+      assert.equal(denied.status, 429);
+      assert.deepEqual(await denied.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(calls.n, 1);
+      assert.equal(connectionInflightCount(connectionId), 1);
+      assert.equal(readInflight(dir, user.id), 1);
+      assert.equal(countHolds(dir, user.id), 1);
+      assert.equal(readBalanceNano(dir, user.id), balance);
+      controller.abort();
+      await waitUntil(() => connectionInflightCount(connectionId) === 0);
+      await waitUntil(() => readInflight(dir, user.id) === 0);
+    } finally {
+      controller.abort();
+      await Promise.allSettled([first]);
+      await stopHungApp(cappedApp, capped, dir, user.id);
+    }
+  });
+
+  it("holds a forwarded 503 slot until the body cancel finishes after the client disconnects", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "viate-users-conn-cancel-"));
+    const capped = await AdminStore.open(dir);
+    const connectionId = publishDemo(capped);
+    const user = capped.createUser({ email: "cancel503@example.com", name: "Cancel", password: "password1" });
+    capped.grantUsd(user.id, "5.00");
+    const secret = capped.createApiKey("cancel503", user.id).secret;
+    const state = { calls: 0, cancels: 0, signalAborts: 0 };
+    const { promise: firstCancel, resolve: releaseFirstCancel } = Promise.withResolvers<void>();
+    const provider: ProviderHandler = {
+      id: "openai-compatible",
+      async chatCompletions(request: JsonPostRequest) {
+        state.calls += 1;
+        const generation = state.calls;
+        const signal = request.signal;
+        if (signal) {
+          const onAbort = () => {
+            state.signalAborts += 1;
+          };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        }
+        return {
+          status: 503,
+          headers: { "content-type": "application/json" },
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{\"error\":\"unavailable\"}"));
+            },
+            pull() {
+              return new Promise(() => {});
+            },
+            cancel() {
+              state.cancels += 1;
+              if (generation === 1) {
+                return firstCancel;
+              }
+            },
+          }),
+        };
+      },
+    };
+    const cappedApp = await buildApp({
+      logger: false,
+      providers: [provider],
+      store: capped,
+      modelPrices: demoModelPrices(),
+      userMaxInflight: 20,
+      connectionMaxInflight: 1,
+    });
+    const controller = new AbortController();
+    let first: Promise<Response> | undefined;
+    try {
+      await cappedApp.listen({ host: "127.0.0.1", port: 0 });
+      const url = listenUrl(cappedApp, "/v1/chat/completions");
+      first = postChat(url, secret, controller.signal);
+      const response = await first;
+      assert.equal(response.status, 503);
+      assert.ok(response.body);
+      const reader = response.body.getReader();
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      controller.abort();
+      await waitUntil(() => state.cancels === 1 && state.signalAborts >= 1 && readInflight(dir, user.id) === 0);
+      assert.equal(state.calls, 1);
+      assert.equal(connectionInflightCount(connectionId), 1);
+      const balance = readBalanceNano(dir, user.id);
+      const holds = countHolds(dir, user.id);
+      const denied = await postChat(url, secret);
+      assert.equal(denied.status, 429);
+      assert.deepEqual(await denied.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(state.calls, 1);
+      assert.equal(connectionInflightCount(connectionId), 1);
+      assert.equal(readInflight(dir, user.id), 0);
+      assert.equal(countHolds(dir, user.id), holds);
+      assert.equal(readBalanceNano(dir, user.id), balance);
+      releaseFirstCancel();
+      await waitUntil(() => connectionInflightCount(connectionId) === 0);
+      const third = await postChat(url, secret);
+      assert.equal(third.status, 503);
+      assert.equal(state.calls, 2);
+      await third.body?.cancel().catch(() => undefined);
+      await waitUntil(() => connectionInflightCount(connectionId) === 0 && readInflight(dir, user.id) === 0);
+    } finally {
+      releaseFirstCancel();
+      controller.abort();
+      await Promise.allSettled([first]);
+      await stopHungApp(cappedApp, capped, dir, user.id);
+    }
+  });
+
+  it("cancels a failover 503 when the client disconnects before the next handler finishes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "viate-users-failover-abort-"));
+    const capped = await AdminStore.open(dir);
+    const firstId = publishDemo(capped);
+    const secondId = publishDemo(capped);
+    const user = capped.createUser({ email: "failover-abort@example.com", name: "Failover", password: "password1" });
+    capped.grantUsd(user.id, "5.00");
+    const secret = capped.createApiKey("failover-abort", user.id).secret;
+    const state = { aCalls: 0, bCalls: 0, aCancels: 0, bReturned: false };
+    const { promise: bRelease, resolve: finishB } = Promise.withResolvers<void>();
+    const { promise: aCancelDone, resolve: finishACancel } = Promise.withResolvers<void>();
+    const provider: ProviderHandler = {
+      id: "openai-compatible",
+      async chatCompletions(request: JsonPostRequest, connection: ProviderConnection) {
+        if (connection.connectionId === firstId) {
+          state.aCalls += 1;
+          const generation = state.aCalls;
+          return {
+            status: 503,
+            headers: { "content-type": "application/json" },
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("{\"error\":\"unavailable\"}"));
+              },
+              pull() {
+                return new Promise(() => {});
+              },
+              cancel() {
+                state.aCancels += 1;
+                if (generation === 1) {
+                  return aCancelDone;
+                }
+              },
+            }),
+          };
+        }
+        state.bCalls += 1;
+        await bRelease;
+        state.bReturned = true;
+        if (request.signal?.aborted) {
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        }
+        return { status: 200, headers: { "content-type": "application/json" }, body: null };
+      },
+    };
+    const cappedApp = await buildApp({
+      logger: false,
+      providers: [provider],
+      store: capped,
+      modelPrices: demoModelPrices(),
+      userMaxInflight: 20,
+      connectionMaxInflight: 1,
+    });
+    const controller = new AbortController();
+    const followedController = new AbortController();
+    let first: Promise<Response | undefined> | undefined;
+    let followed: Promise<Response> | undefined;
+    try {
+      await cappedApp.listen({ host: "127.0.0.1", port: 0 });
+      const url = listenUrl(cappedApp, "/v1/chat/completions");
+      first = postChat(url, secret, controller.signal).catch(() => undefined);
+      await waitUntil(
+        () =>
+          state.aCalls === 1 &&
+          state.bCalls === 1 &&
+          connectionInflightCount(firstId) === 1 &&
+          connectionInflightCount(secondId) === 1,
+      );
+      const balance = readBalanceNano(dir, user.id);
+      const holds = countHolds(dir, user.id);
+      controller.abort();
+      await waitUntil(() => state.aCancels === 1);
+      assert.equal(state.bReturned, false);
+      assert.equal(state.bCalls, 1);
+      assert.equal(connectionInflightCount(firstId), 1);
+      assert.equal(connectionInflightCount(secondId), 1);
+      const denied = await postChat(url, secret);
+      assert.equal(denied.status, 429);
+      assert.deepEqual(await denied.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(state.aCalls, 1);
+      assert.equal(state.bCalls, 1);
+      assert.equal(connectionInflightCount(firstId), 1);
+      assert.equal(connectionInflightCount(secondId), 1);
+      assert.equal(readInflight(dir, user.id), 1);
+      assert.equal(countHolds(dir, user.id), holds);
+      assert.equal(readBalanceNano(dir, user.id), balance);
+      finishACancel();
+      await waitUntil(() => connectionInflightCount(firstId) === 0);
+      assert.equal(state.bReturned, false);
+      assert.equal(connectionInflightCount(secondId), 1);
+      followed = postChat(url, secret, followedController.signal);
+      const followedResponse = await followed;
+      assert.equal(followedResponse.status, 503);
+      assert.equal(state.aCalls, 2);
+      assert.equal(state.bCalls, 1);
+      assert.equal(state.bReturned, false);
+      followedController.abort();
+      await waitUntil(() => connectionInflightCount(firstId) === 0);
+    } finally {
+      finishACancel();
+      finishB();
+      controller.abort();
+      followedController.abort();
+      await Promise.allSettled([first, followed]);
+      await stopHungApp(cappedApp, capped, dir, user.id);
+    }
+  });
+
+  it("cancels a buffered video JSON body on client disconnect and holds the slot until cancel finishes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "viate-users-video-buffer-"));
+    const capped = await AdminStore.open(dir);
+    const connectionId = publishDemo(capped);
+    const user = capped.createUser({ email: "videobuf@example.com", name: "VideoBuf", password: "password1" });
+    capped.grantUsd(user.id, "5.00");
+    const secret = capped.createApiKey("videobuf", user.id).secret;
+    const state = { calls: 0, cancels: 0, signalAborts: 0 };
+    const { promise: firstCancel, resolve: releaseFirstCancel } = Promise.withResolvers<void>();
+    const provider: ProviderHandler = {
+      id: "openai-compatible",
+      async videoGenerations(request: JsonPostRequest) {
+        state.calls += 1;
+        const generation = state.calls;
+        const signal = request.signal;
+        if (signal) {
+          const onAbort = () => {
+            state.signalAborts += 1;
+          };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        }
+        return {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"request_id":"vid-hang"}'));
+            },
+            cancel() {
+              state.cancels += 1;
+              if (generation === 1) {
+                return firstCancel;
+              }
+            },
+          }),
+        };
+      },
+    };
+    const cappedApp = await buildApp({
+      logger: false,
+      providers: [provider],
+      store: capped,
+      modelPrices: demoModelPrices(),
+      userMaxInflight: 20,
+      connectionMaxInflight: 1,
+    });
+    const controller = new AbortController();
+    const thirdController = new AbortController();
+    let first: Promise<Response | undefined> | undefined;
+    let third: Promise<Response | undefined> | undefined;
+    try {
+      await cappedApp.listen({ host: "127.0.0.1", port: 0 });
+      const url = listenUrl(cappedApp, "/v1/videos/generations");
+      first = postVideo(url, secret, controller.signal).catch(() => undefined);
+      await waitUntil(() => state.calls === 1 && connectionInflightCount(connectionId) === 1);
+      const balance = readBalanceNano(dir, user.id);
+      controller.abort();
+      await waitUntil(() => state.cancels === 1 && state.signalAborts >= 1);
+      assert.equal(state.calls, 1);
+      assert.equal(connectionInflightCount(connectionId), 1);
+      const denied = await postVideo(url, secret);
+      assert.equal(denied.status, 429);
+      assert.deepEqual(await denied.json(), {
+        error: { message: "too many requests in flight", type: "viate_error" },
+      });
+      assert.equal(state.calls, 1);
+      assert.equal(connectionInflightCount(connectionId), 1);
+      assert.equal(readBalanceNano(dir, user.id), balance);
+      releaseFirstCancel();
+      await waitUntil(() => connectionInflightCount(connectionId) === 0);
+      third = postVideo(url, secret, thirdController.signal).catch(() => undefined);
+      await waitUntil(() => state.calls === 2);
+      assert.equal(state.calls, 2);
+    } finally {
+      releaseFirstCancel();
+      controller.abort();
+      thirdController.abort();
+      await Promise.allSettled([first, third]);
+      await stopHungApp(cappedApp, capped, dir, user.id);
+    }
+  });
+
   it("returns 503 when prices are not ready and does not call the provider", async () => {
     let calls = 0;
     const coldUpstream = await listen((_req, res) => {
@@ -1431,6 +1920,91 @@ function enablePublished(store: AdminStore, credentials: { baseUrl: string; apiK
   store.putCredentials(created.id, credentials, "primary");
   store.setActive(created.id, true);
   store.replaceConnectionModels(created.id, [{ id: "demo" }]);
+}
+
+function publishDemo(store: AdminStore): string {
+  const created = store.createConnection("openai-compatible");
+  store.putCredentials(created.id, { token: "k" }, "primary");
+  store.setActive(created.id, true);
+  store.replaceConnectionModels(created.id, [{ id: "demo" }]);
+  return created.id;
+}
+
+function hangingProvider(calls: { n: number }, status: number, seen?: string[]): ProviderHandler {
+  return {
+    id: "openai-compatible",
+    async chatCompletions(request: JsonPostRequest, connection: ProviderConnection) {
+      calls.n += 1;
+      if (seen) {
+        seen.push(connection.connectionId);
+      }
+      const signal = request.signal ?? AbortSignal.abort();
+      return {
+        status,
+        headers: { "content-type": "application/json" },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{}"));
+          },
+          pull() {
+            const { promise, reject } = Promise.withResolvers<void>();
+            const fail = () => reject(signal.reason ?? new Error("aborted"));
+            if (signal.aborted) {
+              fail();
+              return promise;
+            }
+            signal.addEventListener("abort", fail, { once: true });
+            return promise;
+          },
+        }),
+      };
+    },
+  };
+}
+
+function postChat(url: string, secret: string, signal?: AbortSignal): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "demo", messages: [{ role: "user", content: "hi" }] }),
+    signal,
+  });
+}
+
+function postVideo(url: string, secret: string, signal?: AbortSignal): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "demo", prompt: "hang" }),
+    signal,
+  });
+}
+
+function listenUrl(app: App, path: string): string {
+  const address = app.server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("expected tcp address");
+  }
+  return `http://127.0.0.1:${address.port}${path}`;
+}
+
+async function waitUntil(ready: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    if (ready()) {
+      return;
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal(ready(), true);
+}
+
+async function stopHungApp(app: App, store: AdminStore, dir: string, userId: string): Promise<void> {
+  app.server.closeAllConnections();
+  await app.close();
+  await waitUntil(() => readInflight(dir, userId) === 0);
+  resetRoutingStateForTests();
+  store.close();
+  await rm(dir, { recursive: true, force: true });
 }
 
 function billingProvider(): ProviderHandler {

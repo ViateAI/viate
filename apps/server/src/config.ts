@@ -12,6 +12,7 @@ export type ServerConfig = {
   adminUiDist: string | null;
   trustProxy: boolean | string;
   userMaxInflight: number;
+  connectionMaxInflight: number;
   logPayloads: boolean;
   requestLogRetentionMs: number;
   publicUrl: string | null;
@@ -30,7 +31,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     adminEnabled: Boolean(adminPassword),
     adminUiDist: resolveAdminUiDist(env),
     trustProxy: parseTrustProxy(env.VIATE_TRUST_PROXY),
-    userMaxInflight: parsePositiveInt(env.VIATE_USER_MAX_INFLIGHT, 8, "VIATE_USER_MAX_INFLIGHT"),
+    userMaxInflight: parsePositiveInt(env.VIATE_USER_MAX_INFLIGHT, 20, "VIATE_USER_MAX_INFLIGHT"),
+    connectionMaxInflight: parsePositiveInt(
+      env.VIATE_CONNECTION_MAX_INFLIGHT,
+      8,
+      "VIATE_CONNECTION_MAX_INFLIGHT",
+    ),
     logPayloads: parseFlag(env.VIATE_LOG_PAYLOADS, false, "VIATE_LOG_PAYLOADS"),
     requestLogRetentionMs:
       parsePositiveInt(env.VIATE_REQUEST_LOG_RETENTION_DAYS, 7, "VIATE_REQUEST_LOG_RETENTION_DAYS") * 24 * 60 * 60 * 1000,

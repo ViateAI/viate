@@ -44,6 +44,7 @@ export type ChatRouteOptions = {
   onUpstreamAuthFailure?: (connectionId: string) => void;
   modelPrices?: ModelPriceLookup;
   userMaxInflight?: number;
+  connectionMaxInflight?: number;
 };
 
 type Capability =
@@ -172,6 +173,7 @@ async function dispatch(
   let billedPerRequestNano = 0;
   let billedRatioNumerator = 1;
   let billedRatioDenominator = 1;
+  let ownedBody: ReadableStream<Uint8Array> | null = null;
   const settle = (inputTokens: number, outputTokens: number, cacheReadTokens = 0, includePerRequest = false) => {
     if (!admitted || !billRequestId || !billUserId || !options.store) {
       return;
@@ -278,7 +280,7 @@ async function dispatch(
           };
         }
       }
-      options.store.admitUser(billUserId, options.userMaxInflight ?? 8, reservation);
+      options.store.admitUser(billUserId, options.userMaxInflight ?? 20, reservation);
       admitted = true;
     }
     const routed = await dispatchRouted(
@@ -288,12 +290,18 @@ async function dispatch(
       { body: request.body, headers, signal },
       clientAbort.signal,
       options.onUpstreamAuthFailure,
+      undefined,
+      options.connectionMaxInflight,
     );
+    ownedBody = routed.exchange.body;
     const captured = isVideoSubmit(capability)
-      ? await captureVideoJob(routed.exchange, routed, options.store, apiKey)
+      ? await captureVideoJob(routed.exchange, routed, options.store, apiKey, signal)
       : routed.exchange;
+    ownedBody = captured.body;
     const { exchange, tap } = tapExchange(captured, startedAt);
+    ownedBody = exchange.body;
     const sent = sendUpstream(reply, exchange);
+    ownedBody = null;
     void tap
       .then((result) => {
         const billed = billableUsage({
@@ -340,6 +348,15 @@ async function dispatch(
     return sent;
   } catch (error) {
     cleanup();
+    if (ownedBody) {
+      const body = ownedBody;
+      ownedBody = null;
+      try {
+        await body.cancel();
+      } catch {
+        // The unused upstream body may already be closed.
+      }
+    }
     const aborted = clientAbort.signal.aborted || isAbortError(error);
     if (aborted) {
       settle(estimateInputTokens(request.body), 0);

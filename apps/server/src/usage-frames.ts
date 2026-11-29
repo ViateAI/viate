@@ -51,7 +51,101 @@ export function tapExchange(exchange: HttpExchange, startedAt = Date.now()): {
       }),
     };
   }
-  const [client, probe] = exchange.body.tee();
+  // tee() keeps the source open until both branches cancel. The usage reader
+  // would hold a forwarded body, and its connection slot, after the client
+  // disconnects. This stream is the only reader: cancelling it cancels the
+  // source, and the usage reader stops with the bytes already forwarded.
+  const source = exchange.body;
+  let sourceReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let probeController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let probeClosed = false;
+  let cancelled = false;
+  const finishProbe = () => {
+    if (probeClosed) {
+      return;
+    }
+    probeClosed = true;
+    try {
+      probeController?.close();
+    } catch {
+      // The usage reader may already have stopped.
+    }
+  };
+  // close() is a normal EOF and flushes a trailing SSE frame. A reset or
+  // client cancel must error the probe so that unfinished frame is not parsed.
+  const failProbe = (reason: unknown) => {
+    if (probeClosed) {
+      return;
+    }
+    probeClosed = true;
+    const error = reason instanceof Error ? reason : new Error("aborted");
+    try {
+      probeController?.error(error);
+    } catch {
+      // The usage reader may already have stopped.
+    }
+  };
+  const probe = new ReadableStream<Uint8Array>({
+    start(controller) {
+      probeController = controller;
+    },
+    cancel() {
+      probeClosed = true;
+    },
+  });
+  const client = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        sourceReader ??= source.getReader();
+        const { done, value } = await sourceReader.read();
+        if (cancelled) {
+          return;
+        }
+        if (done) {
+          try {
+            controller.close();
+          } catch {
+            // The client may already be closing this branch.
+          }
+          finishProbe();
+          return;
+        }
+        if (value) {
+          controller.enqueue(value);
+          if (!probeClosed) {
+            try {
+              probeController?.enqueue(value);
+            } catch {
+              probeClosed = true;
+            }
+          }
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        failProbe(error);
+        try {
+          controller.error(error);
+        } catch {
+          // Cancel won the race with this read.
+        }
+      }
+    },
+    async cancel(reason) {
+      cancelled = true;
+      failProbe(reason);
+      try {
+        if (sourceReader) {
+          await sourceReader.cancel(reason);
+        } else {
+          await source.cancel(reason);
+        }
+      } catch {
+        // The source may already be closed.
+      }
+    },
+  });
   return {
     exchange: { ...exchange, body: client },
     tap: consumeTap(probe, exchange, startedAt),

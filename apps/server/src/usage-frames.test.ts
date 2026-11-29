@@ -173,6 +173,72 @@ describe("tapExchange", () => {
     const result = await tap;
     assert.equal(result.usage, null);
   });
+
+  it("cancels the source when the client stream is cancelled and finishes the tap", async () => {
+    let cancels = 0;
+    const { promise: released, resolve: finishCancel } = Promise.withResolvers<void>();
+    const text = "{\"error\":\"unavailable\"}";
+    const { exchange, tap } = tapExchange({
+      status: 503,
+      headers: { "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(text));
+        },
+        pull() {
+          return new Promise(() => {});
+        },
+        cancel() {
+          cancels += 1;
+          return released;
+        },
+      }),
+    });
+    assert.ok(exchange.body);
+    const reader = exchange.body.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    let settled = false;
+    const pending = reader.cancel().then(() => {
+      settled = true;
+    });
+    const started = Date.now();
+    while (cancels < 1 && Date.now() - started < 2000) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(cancels, 1);
+    assert.equal(settled, false);
+    finishCancel();
+    await pending;
+    const result = await tap;
+    assert.equal(result.text, text);
+    assert.equal(cancels, 1);
+  });
+
+  it("does not parse an unfinished SSE usage frame when the upstream resets", async () => {
+    const unfinished = 'data: {"usage":{"prompt_tokens":500,"completion_tokens":100}}\n';
+    const complete = 'data: {"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\n';
+    const reset = await tapSse(complete + unfinished, "reset");
+    assert.deepEqual(reset.usage, {
+      inputTokens: 1,
+      outputTokens: 2,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+    const onlyUnfinished = await tapSse(unfinished, "reset");
+    assert.equal(onlyUnfinished.usage, null);
+  });
+
+  it("parses an unfinished SSE usage frame when the stream ends cleanly", async () => {
+    const unfinished = 'data: {"usage":{"prompt_tokens":500,"completion_tokens":100}}\n';
+    const ended = await tapSse(unfinished, "eof");
+    assert.deepEqual(ended.usage, {
+      inputTokens: 500,
+      outputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+  });
 });
 
 function streamOf(text: string): ReadableStream<Uint8Array> {
@@ -191,4 +257,32 @@ function tapJson(body: unknown): Promise<{ usage: RequestUsage | null }> {
     body: streamOf(JSON.stringify(body)),
   });
   return Promise.all([new Response(exchange.body).text(), tap]).then(([, result]) => result);
+}
+
+function tapSse(text: string, ending: "reset" | "eof"): Promise<{ usage: RequestUsage | null }> {
+  const bytes = new TextEncoder().encode(text);
+  let delivered = false;
+  const { exchange, tap } = tapExchange({
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+    body: new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (delivered) {
+          controller.error(new Error("reset"));
+          return;
+        }
+        delivered = true;
+        controller.enqueue(bytes);
+        if (ending === "eof") {
+          controller.close();
+        }
+      },
+    }),
+    parseUsage: parseOpenAIChatUsage,
+  });
+  const client = new Response(exchange.body).text().then(
+    () => undefined,
+    () => undefined,
+  );
+  return Promise.all([client, tap]).then(([, result]) => result);
 }

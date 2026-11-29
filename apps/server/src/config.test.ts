@@ -16,7 +16,8 @@ describe("loadConfig", () => {
     assert.equal(config.adminEnabled, true);
     assert.equal(config.adminPassword, "admin-secret");
     assert.equal(config.trustProxy, "loopback,uniquelocal");
-    assert.equal(config.userMaxInflight, 8);
+    assert.equal(config.userMaxInflight, 20);
+    assert.equal(config.connectionMaxInflight, 8);
     assert.equal(config.logPayloads, false);
     assert.equal(config.requestLogRetentionMs, 7 * 24 * 60 * 60 * 1000);
     assert.equal(config.publicUrl, null);
@@ -33,14 +34,17 @@ describe("loadConfig", () => {
       VIATE_DATA_DIR: "/tmp/viate-data",
       VIATE_TRUST_PROXY: "false",
       VIATE_USER_MAX_INFLIGHT: "3",
+      VIATE_CONNECTION_MAX_INFLIGHT: "4",
       VIATE_LOG_PAYLOADS: "true",
       VIATE_REQUEST_LOG_RETENTION_DAYS: "2",
     });
     assert.equal(config.trustProxy, false);
     assert.equal(config.userMaxInflight, 3);
+    assert.equal(config.connectionMaxInflight, 4);
     assert.equal(config.logPayloads, true);
     assert.equal(config.requestLogRetentionMs, 2 * 24 * 60 * 60 * 1000);
     assert.throws(() => loadConfig({ VIATE_USER_MAX_INFLIGHT: "0" }), /VIATE_USER_MAX_INFLIGHT/);
+    assert.throws(() => loadConfig({ VIATE_CONNECTION_MAX_INFLIGHT: "0" }), /VIATE_CONNECTION_MAX_INFLIGHT/);
     assert.equal(loadConfig({ VIATE_TRUST_PROXY: "127.0.0.1,::1" }).trustProxy, "127.0.0.1,::1");
     assert.throws(() => loadConfig({ VIATE_TRUST_PROXY: "1" }), /VIATE_TRUST_PROXY/);
     assert.throws(() => loadConfig({ VIATE_TRUST_PROXY: "beside" }), /VIATE_TRUST_PROXY/);

@@ -2665,10 +2665,10 @@ export class AdminStore {
 
   admitUser(
     userId: string,
-    maxInflight = 8,
+    maxInflight = 20,
     reservation?: { requestId: string; holdNano: number },
   ): void {
-    const limit = Number.isInteger(maxInflight) && maxInflight > 0 ? maxInflight : 8;
+    const limit = Number.isInteger(maxInflight) && maxInflight > 0 ? maxInflight : 20;
     const holdNano =
       reservation && Number.isSafeInteger(reservation.holdNano) && reservation.holdNano > 0
         ? reservation.holdNano

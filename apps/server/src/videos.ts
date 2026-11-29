@@ -58,12 +58,15 @@ export function multipartVideoBody(contentType: string | undefined, raw: Buffer)
 /**
  * Buffers a submit response so the job row exists before the client can poll it.
  * Non-JSON bodies stay streamed and are never saved.
+ * Aborting `signal` cancels the reader that holds the body. The connection slot
+ * stays taken until that underlying cancel finishes.
  */
 export async function captureVideoJob(
   exchange: HttpExchange,
   routed: { requestModel: string; providerId: string | null; connectionId: string | null },
   store: AdminStore,
   apiKey: StoredApiKey | null,
+  signal: AbortSignal,
 ): Promise<HttpExchange> {
   if (exchange.status < 200 || exchange.status >= 300 || !exchange.body) {
     return exchange;
@@ -71,7 +74,7 @@ export async function captureVideoJob(
   if (!isJsonContent(exchange.headers["content-type"])) {
     return exchange;
   }
-  const bytes = new Uint8Array(await new Response(exchange.body).arrayBuffer());
+  const bytes = await bufferJsonBody(exchange.body, signal);
   const replayed: HttpExchange = { ...exchange, body: bytesStream(bytes) };
   const requestId = videoRequestIdFrom(bytes);
   if (!requestId || !routed.connectionId || !routed.providerId) {
@@ -123,6 +126,64 @@ function videoRequestIdFrom(bytes: Uint8Array): string | null {
 
 function isJsonContent(contentType: string | undefined): boolean {
   return (contentType?.split(";")[0]?.trim().toLowerCase() ?? "") === "application/json";
+}
+
+async function bufferJsonBody(body: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<Uint8Array> {
+  if (signal.aborted) {
+    await body.cancel(signal.reason).catch(() => undefined);
+    throw abortedError(signal);
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let canceling: Promise<void> | undefined;
+  const startCancel = () => {
+    // A second reader.cancel() resolves before the first one finishes, which
+    // would settle the user while this connection slot is still held.
+    canceling ??= reader.cancel(signal.reason).then(
+      () => undefined,
+      () => undefined,
+    );
+    return canceling;
+  };
+  const onAbort = () => {
+    startCancel();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    while (!signal.aborted) {
+      const next = await reader.read();
+      if (signal.aborted) {
+        break;
+      }
+      if (next.done) {
+        return concatBytes(chunks);
+      }
+      chunks.push(next.value);
+    }
+  } catch (error) {
+    if (!signal.aborted) {
+      throw error;
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+  await startCancel();
+  throw abortedError(signal);
+}
+
+function abortedError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : Object.assign(new Error("aborted"), { name: "AbortError" });
+}
+
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 function bytesStream(bytes: Uint8Array): ReadableStream<Uint8Array> {

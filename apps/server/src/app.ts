@@ -34,6 +34,7 @@ export type BuildAppOptions = {
   sessions?: SessionStore;
   modelPrices?: ModelPriceLookup;
   userMaxInflight?: number;
+  connectionMaxInflight?: number;
   logPayloads?: boolean;
   requestLogRetentionMs?: number;
   publicUrl?: string | null;
@@ -129,6 +130,7 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
     requestLogs,
     modelPrices: options.modelPrices,
     userMaxInflight: options.userMaxInflight,
+    connectionMaxInflight: options.connectionMaxInflight,
   });
 
   if (options.pluginManager && store) {

@@ -30,6 +30,7 @@ await registerApp(app, {
   adminUiDist: config.adminUiDist,
   modelPrices,
   userMaxInflight: config.userMaxInflight,
+  connectionMaxInflight: config.connectionMaxInflight,
   logPayloads: config.logPayloads,
   requestLogRetentionMs: config.requestLogRetentionMs,
   publicUrl: config.publicUrl,

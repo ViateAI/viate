@@ -14,6 +14,10 @@ type StickyEntry = {
 
 const stickyMap = new Map<string, StickyEntry>();
 
+const DEFAULT_CONNECTION_MAX_INFLIGHT = 8;
+const connectionInflight = new Map<string, number>();
+let connectionEpoch = 0;
+
 export type RoutedCapability =
   | "chatCompletions"
   | "embeddings"
@@ -49,6 +53,12 @@ export class RouteError extends Error {
 
 export function resetRoutingStateForTests(): void {
   stickyMap.clear();
+  connectionEpoch += 1;
+  connectionInflight.clear();
+}
+
+export function connectionInflightCount(connectionId: string): number {
+  return connectionInflight.get(connectionId) ?? 0;
 }
 
 export function deriveMessageHash(body: unknown): string | null {
@@ -85,6 +95,7 @@ export async function dispatchRouted(
   clientAbort: AbortSignal,
   onAuthFailure?: (connectionId: string) => void,
   allowedProviderIds?: ReadonlySet<string> | null,
+  connectionMaxInflight = DEFAULT_CONNECTION_MAX_INFLIGHT,
 ): Promise<RoutedResult> {
   const requestModel = requestModelFromBody(request.body);
   const published = resolvePublishedMembers(store, requestModel, providers.keys());
@@ -115,98 +126,252 @@ export async function dispatchRouted(
 
   let lastError = "no healthy connection served the model";
   let attempted = 0;
+  let eligible = 0;
+  let skippedFull = 0;
   let lastExchange: HttpExchange | undefined;
   let lastMember: PublishedMember | undefined;
   const attempts: RequestAttemptRecord[] = [];
-  for (const member of ordered) {
-    if (clientAbort.aborted) {
-      await discardExchange(lastExchange);
-      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+  const limit =
+    Number.isInteger(connectionMaxInflight) && connectionMaxInflight > 0
+      ? connectionMaxInflight
+      : DEFAULT_CONNECTION_MAX_INFLIGHT;
+  // The previous retryable body stays unread while the next handler runs.
+  // Client abort has to cancel it here: the handler may not return for a long
+  // time, and leaving the body open keeps the slot and turns later requests into 429.
+  let pendingDiscard: Promise<void> = Promise.resolve();
+  const dropHeld = (): void => {
+    const exchange = lastExchange;
+    lastExchange = undefined;
+    if (!exchange) {
+      return;
     }
-    const handler = providers.get(member.providerId)?.[capability];
-    if (!handler) {
-      lastError = "capability not supported";
-      continue;
-    }
-    attempted += 1;
-    const connection: ProviderConnection = {
-      connectionId: member.connectionId,
-      providerId: member.providerId,
-      credentials: member.credentials,
-    };
-    const attemptStarted = Date.now();
-    try {
-      const upstream = await handler(
-        {
-          body: rewriteBody(request.body, member.modelId, capability),
-          headers: request.headers,
-          signal: request.signal,
-        },
-        connection,
-      );
-      attempts.push({
-        seq: attempts.length + 1,
-        providerId: member.providerId,
-        connectionId: member.connectionId,
-        upstreamModel: reportedUpstreamModel(upstream, member.modelId),
-        status: upstream.status,
-        durationMs: Date.now() - attemptStarted,
-        error: upstream.status >= 400 ? `upstream ${upstream.status}` : null,
-      });
-      if (isTerminalClientError(upstream.status)) {
-        await discardExchange(lastExchange);
-        return routed(upstream, requestModel, member, attempts);
+    const discarded = discardExchange(exchange);
+    pendingDiscard = pendingDiscard.then(() => discarded);
+  };
+  const onClientAbort = (): void => {
+    dropHeld();
+  };
+  if (!clientAbort.aborted) {
+    clientAbort.addEventListener("abort", onClientAbort);
+  }
+  try {
+    for (const member of ordered) {
+      if (clientAbort.aborted) {
+        dropHeld();
+        await pendingDiscard;
+        throw abortedError();
       }
-      if (isRetryableStatus(upstream.status)) {
-        if (upstream.status === 401 || upstream.status === 403) {
-          onAuthFailure?.(member.connectionId);
+      const handler = providers.get(member.providerId)?.[capability];
+      if (!handler) {
+        lastError = "capability not supported";
+        continue;
+      }
+      eligible += 1;
+      const release = acquireConnection(member.connectionId, limit);
+      if (!release) {
+        skippedFull += 1;
+        continue;
+      }
+      attempted += 1;
+      const connection: ProviderConnection = {
+        connectionId: member.connectionId,
+        providerId: member.providerId,
+        credentials: member.credentials,
+      };
+      const attemptStarted = Date.now();
+      let leased = false;
+      let current: HttpExchange | undefined;
+      try {
+        const upstream = holdConnection(
+          await handler(
+            {
+              body: rewriteBody(request.body, member.modelId, capability),
+              headers: request.headers,
+              signal: request.signal,
+            },
+            connection,
+          ),
+          release,
+        );
+        // `current` owns the body until it is handed to lastExchange or the caller.
+        // A retryable status does not free the slot. holdConnection releases only after cancel or read.
+        leased = true;
+        current = upstream;
+        attempts.push({
+          seq: attempts.length + 1,
+          providerId: member.providerId,
+          connectionId: member.connectionId,
+          upstreamModel: reportedUpstreamModel(upstream, member.modelId),
+          status: upstream.status,
+          durationMs: Date.now() - attemptStarted,
+          error: upstream.status >= 400 ? `upstream ${upstream.status}` : null,
+        });
+        if (isTerminalClientError(upstream.status)) {
+          dropHeld();
+          await pendingDiscard;
+          current = undefined;
+          return routed(upstream, requestModel, member, attempts);
         }
-        lastError = `upstream ${upstream.status}`;
-        await discardExchange(lastExchange);
-        lastExchange = upstream;
-        lastMember = member;
+        if (isRetryableStatus(upstream.status)) {
+          if (upstream.status === 401 || upstream.status === 403) {
+            onAuthFailure?.(member.connectionId);
+          }
+          lastError = `upstream ${upstream.status}`;
+          dropHeld();
+          await pendingDiscard;
+          lastExchange = upstream;
+          current = undefined;
+          lastMember = member;
+          if (hash && stickyConnectionId === member.connectionId) {
+            clearStickyBinding(hash);
+          }
+          continue;
+        }
+        if (upstream.status >= 200 && upstream.status < 300) {
+          dropHeld();
+          await pendingDiscard;
+          store.setLkgp(requestModel, member.providerId, member.connectionId);
+          if (hash) {
+            recordStickyBinding(hash, member.connectionId);
+          }
+          current = undefined;
+          return routed(upstream, requestModel, member, attempts);
+        }
+        dropHeld();
+        await pendingDiscard;
+        current = undefined;
+        return routed(upstream, requestModel, member, attempts);
+      } catch (error) {
+        if (current) {
+          const orphan = current;
+          current = undefined;
+          await discardExchange(orphan);
+        } else if (!leased) {
+          release();
+        }
+        if (clientAbort.aborted || (isAbortError(error) && clientAbort.aborted)) {
+          dropHeld();
+          await pendingDiscard;
+          throw error;
+        }
+        lastError = error instanceof Error ? error.message : String(error);
+        attempts.push({
+          seq: attempts.length + 1,
+          providerId: member.providerId,
+          connectionId: member.connectionId,
+          upstreamModel: member.modelId,
+          status: null,
+          durationMs: Date.now() - attemptStarted,
+          error: redactLogError(lastError),
+        });
         if (hash && stickyConnectionId === member.connectionId) {
           clearStickyBinding(hash);
         }
-        continue;
-      }
-      if (upstream.status >= 200 && upstream.status < 300) {
-        await discardExchange(lastExchange);
-        store.setLkgp(requestModel, member.providerId, member.connectionId);
-        if (hash) {
-          recordStickyBinding(hash, member.connectionId);
-        }
-        return routed(upstream, requestModel, member, attempts);
-      }
-      await discardExchange(lastExchange);
-      return routed(upstream, requestModel, member, attempts);
-    } catch (error) {
-      if (clientAbort.aborted || (isAbortError(error) && clientAbort.aborted)) {
-        await discardExchange(lastExchange);
-        throw error;
-      }
-      lastError = error instanceof Error ? error.message : String(error);
-      attempts.push({
-        seq: attempts.length + 1,
-        providerId: member.providerId,
-        connectionId: member.connectionId,
-        upstreamModel: member.modelId,
-        status: null,
-        durationMs: Date.now() - attemptStarted,
-        error: redactLogError(lastError),
-      });
-      if (hash && stickyConnectionId === member.connectionId) {
-        clearStickyBinding(hash);
       }
     }
+    if (attempted === 0) {
+      if (eligible > 0 && skippedFull === eligible) {
+        throw new RouteError(429, "too many requests in flight", attempts);
+      }
+      throw new RouteError(404, lastError, attempts);
+    }
+    if (lastExchange) {
+      const exchange = lastExchange;
+      lastExchange = undefined;
+      return routed(exchange, requestModel, lastMember, attempts);
+    }
+    throw new RouteError(503, `no healthy connection served the model: ${lastError}`, attempts);
+  } finally {
+    clientAbort.removeEventListener("abort", onClientAbort);
+    if (lastExchange) {
+      dropHeld();
+      await pendingDiscard;
+    }
   }
-  if (attempted === 0) {
-    throw new RouteError(404, lastError, attempts);
+}
+
+function acquireConnection(connectionId: string, limit: number): (() => void) | null {
+  const current = connectionInflight.get(connectionId) ?? 0;
+  if (current >= limit) {
+    return null;
   }
-  if (lastExchange) {
-    return routed(lastExchange, requestModel, lastMember, attempts);
+  connectionInflight.set(connectionId, current + 1);
+  const epoch = connectionEpoch;
+  let released = false;
+  return () => {
+    if (released || epoch !== connectionEpoch) {
+      return;
+    }
+    released = true;
+    const next = (connectionInflight.get(connectionId) ?? 1) - 1;
+    if (next <= 0) {
+      connectionInflight.delete(connectionId);
+    } else {
+      connectionInflight.set(connectionId, next);
+    }
+  };
+}
+
+function holdConnection(exchange: HttpExchange, release: () => void): HttpExchange {
+  if (!exchange.body) {
+    release();
+    return exchange;
   }
-  throw new RouteError(503, `no healthy connection served the model: ${lastError}`, attempts);
+  const source = exchange.body;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let cancelling = false;
+  let released = false;
+  const finish = () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    release();
+  };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        reader ??= source.getReader();
+        const { done, value } = await reader.read();
+        if (done) {
+          try {
+            controller.close();
+          } catch {
+            // The consumer may already be closing this branch.
+          }
+          if (!cancelling) {
+            finish();
+          }
+          return;
+        }
+        if (value) {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        if (!cancelling) {
+          finish();
+        }
+        try {
+          controller.error(error);
+        } catch {
+          // Cancel won the race with this read.
+        }
+      }
+    },
+    async cancel(reason) {
+      cancelling = true;
+      try {
+        if (reader) {
+          await reader.cancel(reason);
+        } else {
+          await source.cancel(reason);
+        }
+      } finally {
+        finish();
+      }
+    },
+  });
+  return { ...exchange, body };
 }
 
 function routed(
@@ -341,4 +506,8 @@ function isTerminalClientError(status: number): boolean {
 
 function isAbortError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
+}
+
+function abortedError(): Error {
+  return Object.assign(new Error("aborted"), { name: "AbortError" });
 }
