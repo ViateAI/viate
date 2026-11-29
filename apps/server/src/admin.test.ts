@@ -737,14 +737,18 @@ describe("admin API", () => {
     assert.equal(caraOnly.json().stats.requests, 1);
     assert.equal(caraOnly.json().stats.costUsd, "1.00");
 
-    const adaOnly = await authed(app, session, {
+    // userId forces the default 24h range. A user with no logs must be zero
+    // even while Cara and Ned have usage in that window. Do not assert that
+    // against Ada's fixed September rows; that fails when the clock is that day.
+    const quiet = store.createUser({ email: "quiet-ledger@example.com", name: "Quiet Ledger", password: "password1" });
+    const quietOnly = await authed(app, session, {
       method: "GET",
-      url: `/api/admin/requests/stats?window=1h&userId=${encodeURIComponent(ada.id)}`,
+      url: `/api/admin/requests/stats?window=1h&userId=${encodeURIComponent(quiet.id)}`,
     });
-    assert.equal(adaOnly.json().stats.qps, undefined);
-    assert.equal(typeof adaOnly.json().stats.from, "string");
-    assert.equal(adaOnly.json().stats.requests, 0);
-    assert.equal(adaOnly.json().stats.costUsd, "0.00");
+    assert.equal(quietOnly.json().stats.qps, undefined);
+    assert.equal(typeof quietOnly.json().stats.from, "string");
+    assert.equal(quietOnly.json().stats.requests, 0);
+    assert.equal(quietOnly.json().stats.costUsd, "0.00");
   });
 
   it("sums usage debits that overflow a JavaScript number without dropping the stats response", async () => {

@@ -1,8 +1,9 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useDialogDismiss } from "./dialog";
 import { formatCount, formatDateTime, formatRate } from "./format";
 import { m } from "./paraglide/messages.js";
 import { api, isApiError, type ClientApiKey, type Connection, type GatewayUser } from "./api";
+import { appendOlderRequests, olderPageBelongs } from "./requests-list";
 
 type Tab = "requests" | "statistics";
 
@@ -151,6 +152,8 @@ export function RequestsPage() {
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailState>({ status: "loading" });
+  const listQuery = useRef("");
+  const listGeneration = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -178,10 +181,14 @@ export function RequestsPage() {
   }, []);
 
   useEffect(() => {
+    const query = search(applied);
+    listGeneration.current += 1;
+    listQuery.current = query;
     let cancelled = false;
     setList({ status: "loading" });
     setMoreError(null);
-    api<ListResponse>(`/api/admin/requests?${search(applied)}`)
+    setLoadingMore(false);
+    api<ListResponse>(`/api/admin/requests?${query}`)
       .then((result) => {
         if (!cancelled) {
           setList({ status: "ready", rows: result.requests, nextBefore: result.nextBefore ?? null });
@@ -271,23 +278,21 @@ export function RequestsPage() {
 
   async function loadOlder() {
     if (list.status !== "ready" || !list.nextBefore || loadingMore) return;
+    const request = { query: search(applied), cursor: list.nextBefore, generation: listGeneration.current };
+    const stillCurrent = () => olderPageBelongs(request, { query: listQuery.current, generation: listGeneration.current });
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const result = await api<ListResponse>(`/api/admin/requests?${search(applied, list.nextBefore)}`);
-      setList((current) => {
-        if (current.status !== "ready") return current;
-        const seen = new Set(current.rows.map((row) => row.id));
-        return {
-          status: "ready",
-          rows: [...current.rows, ...result.requests.filter((row) => !seen.has(row.id))],
-          nextBefore: result.nextBefore ?? null,
-        };
-      });
+      const result = await api<ListResponse>(`/api/admin/requests?${search(applied, request.cursor)}`);
+      if (!stillCurrent()) return;
+      setList((current) =>
+        appendOlderRequests(current, result, request, { query: listQuery.current, generation: listGeneration.current }),
+      );
     } catch (error) {
+      if (!stillCurrent()) return;
       setMoreError(messageOf(error, m.error_load_older()));
     } finally {
-      setLoadingMore(false);
+      if (stillCurrent()) setLoadingMore(false);
     }
   }
 
