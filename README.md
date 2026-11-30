@@ -185,6 +185,8 @@ A channel allows every published model (`all`) or an exact model-id list (`model
 
 `/v1` accepts `Authorization: Bearer <key>` or `x-api-key`. Admin and portal cookies do not authenticate `/v1`. A missing key, an unknown key, or a data directory with no client keys returns 401 `invalid api key`.
 
+`GET /api/portal/playground/models?keyId=` and `POST /api/portal/playground/chat/completions` use the portal session, same-origin check, and `X-Viate-Csrf` on the post. `keyId` must belong to the signed-in user; any other id is 404 `api key not found`. The chat route drops every field except `model` and `messages`, forces `stream: false`, and runs that body through the same `/v1/chat/completions` dispatch, including channel rules, prices, admission, settlement, and request logs. On `/portal/playground`, a successful response clears only the unedited submitted draft; failed responses and edits made while waiting leave the message field intact.
+
 Customers create client keys at `/portal` (`POST /api/portal/keys`). A first-party OAuth client with `keys:write` can issue a `bot` key through `POST /api/service/users/:id/keys`. Admin can list and delete keys. It does not issue them.
 
 Without `VIATE_ADMIN_PASSWORD`, every `/api/admin` route returns 503:

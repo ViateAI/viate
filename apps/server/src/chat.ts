@@ -86,7 +86,7 @@ type AuthenticatedRequest = FastifyRequest & {
   viateV1?: { apiKey?: StoredApiKey; clock: RequestClock };
 };
 
-export async function registerChatRoute(app: FastifyInstance, options: ChatRouteOptions): Promise<void> {
+export async function registerChatRoute(app: FastifyInstance, options: ChatRouteOptions): Promise<ResolvedChatDispatch> {
   const providers = new Map(options.providers.map((provider) => [provider.id, provider]));
 
   app.addHook("onRequest", async (request, reply) => {
@@ -95,8 +95,7 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
       return;
     }
     const clock = attachRequestClock(reply);
-    const state: NonNullable<AuthenticatedRequest["viateV1"]> = { clock };
-    (request as AuthenticatedRequest).viateV1 = state;
+    (request as AuthenticatedRequest).viateV1 = { clock };
     const apiKey = options.authenticateClient?.(clientSecretFrom(request)) ?? null;
     if (!apiKey) {
       return viateError(reply, 401, "invalid api key");
@@ -104,7 +103,7 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
     if (!apiKey.userId) {
       return viateError(reply, 403, "api key is not bound to a user");
     }
-    state.apiKey = apiKey;
+    bindResolvedApiKey(request, reply, apiKey);
   });
 
   app.post("/v1/chat/completions", (request, reply) =>
@@ -162,6 +161,23 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
       app.log.error({ err: error }, "keepalive startup failed");
     });
   }
+  return (request, reply, capability, apiKey) => {
+    bindResolvedApiKey(request, reply, apiKey);
+    return dispatch(request, reply, capability, options, providers);
+  };
+}
+
+export type ResolvedChatDispatch = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+  capability: "chatCompletions" | "listModels",
+  apiKey: StoredApiKey,
+) => Promise<FastifyReply | undefined>;
+
+function bindResolvedApiKey(request: FastifyRequest, reply: FastifyReply, apiKey: StoredApiKey): void {
+  const state = (request as AuthenticatedRequest).viateV1;
+  const clock = state?.clock ?? attachRequestClock(reply);
+  (request as AuthenticatedRequest).viateV1 = { apiKey, clock };
 }
 
 async function dispatch(

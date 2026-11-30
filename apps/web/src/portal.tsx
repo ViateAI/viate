@@ -18,6 +18,7 @@ import { ConfirmDialog } from "./dialog";
 import { formatCount, formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
 import { m } from "./paraglide/messages.js";
+import { PlaygroundPage } from "./playground";
 
 type PortalUsage = {
   user: GatewayUser;
@@ -43,27 +44,37 @@ function endpointLabel(endpoint: PortalEndpointType): string {
 
 const LATEST_ROWS = 5;
 
-const PORTAL_PAGES = ["keys", "activity", "account"] as const;
+const PORTAL_PAGES = ["keys", "playground", "activity", "account"] as const;
 
 type PortalPage = (typeof PORTAL_PAGES)[number];
 
 function pageFromLocation(): PortalPage {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/portal/playground") return "playground";
   if (path === "/portal/activity") return "activity";
   if (path === "/portal/account") return "account";
   return "keys";
 }
 
 function pagePath(page: PortalPage): string {
+  if (page === "playground") return "/portal/playground";
   if (page === "activity") return "/portal/activity";
   if (page === "account") return "/portal/account";
   return "/portal";
 }
 
 function pageLabel(page: PortalPage): string {
+  if (page === "playground") return m.portal_playground();
   if (page === "activity") return m.portal_activity();
   if (page === "account") return m.portal_account();
   return m.portal_keys();
+}
+
+function pageDescription(page: PortalPage): string {
+  if (page === "playground") return m.portal_playground_desc();
+  if (page === "activity") return m.portal_activity_desc();
+  if (page === "account") return m.portal_account_desc();
+  return m.portal_keys_hint();
 }
 
 export function PortalApp() {
@@ -333,7 +344,7 @@ function PortalHome({
             <h1>{pageLabel(page)}</h1>
             <p className="meta portal-identity">{user.email}</p>
             <p className="page-desc">
-              {page === "activity" ? m.portal_activity_desc() : page === "account" ? m.portal_account_desc() : m.portal_keys_hint()}
+              {pageDescription(page)}
             </p>
           </div>
           <div className="topbar-actions">
@@ -345,6 +356,7 @@ function PortalHome({
           </div>
         </div>
         {page === "keys" ? <KeysPanel /> : null}
+        {page === "playground" ? <PlaygroundPage /> : null}
         {page === "activity" ? <ActivityPage onUser={onUser} /> : null}
         {page === "account" ? <AccountPage user={user} onUser={onUser} /> : null}
       </main>

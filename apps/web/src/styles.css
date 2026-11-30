@@ -1345,7 +1345,7 @@ label {
   }
 
   .portal-shell .mobile-nav {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     height: auto;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
   }
@@ -1735,5 +1735,60 @@ label {
   .portal-show-all,
   .portal-example-toolbar > button {
     min-height: 44px;
+  }
+}
+
+.playground {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  max-width: 1152px;
+}
+
+.playground-controls,
+.playground-thread {
+  min-width: 0;
+}
+
+.playground-turns {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.playground-turn {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.playground-turn p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.playground-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.playground-raw summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+@media (max-width: 800px) {
+  .playground {
+    grid-template-columns: 1fr;
   }
 }

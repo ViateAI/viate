@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sameOrigin } from "./admin.js";
+import type { ResolvedChatDispatch } from "./chat.js";
 import { LoginRateLimiter } from "./rate-limit.js";
 import {
   SessionStore,
@@ -26,6 +27,7 @@ export type PortalRouteOptions = {
   store: AdminStore;
   sessions?: SessionStore;
   loginLimiter?: LoginRateLimiter;
+  dispatchChat?: ResolvedChatDispatch;
 };
 
 type PortalRequest = FastifyRequest & {
@@ -217,6 +219,55 @@ export async function registerPortalRoutes(app: FastifyInstance, options: Portal
           })),
         })),
     };
+  });
+
+  app.get<{ Querystring: { keyId?: string } }>("/api/portal/playground/models", async (request, reply) => {
+    const user = (request as PortalRequest).portalUser;
+    if (!user) {
+      return reply.code(401).send({ error: { message: "unauthorized", type: "viate_error" } });
+    }
+    if (!options.dispatchChat) {
+      return reply.code(503).send({ error: { message: "playground unavailable", type: "viate_error" } });
+    }
+    const keyId = request.query.keyId ?? "";
+    if (!keyId) {
+      return reply.code(400).send({ error: { message: "keyId is required", type: "viate_error" } });
+    }
+    const key = options.store.listApiKeys(user.id).find((item) => item.id === keyId);
+    if (!key) {
+      return reply.code(404).send({ error: { message: "api key not found", type: "viate_error" } });
+    }
+    return options.dispatchChat(request, reply, "listModels", key);
+  });
+
+  app.post("/api/portal/playground/chat/completions", async (request, reply) => {
+    const user = (request as PortalRequest).portalUser;
+    if (!user) {
+      return reply.code(401).send({ error: { message: "unauthorized", type: "viate_error" } });
+    }
+    if (!options.dispatchChat) {
+      return reply.code(503).send({ error: { message: "playground unavailable", type: "viate_error" } });
+    }
+    const body = asRecord(request.body);
+    const keyId = typeof body.keyId === "string" ? body.keyId : "";
+    const model = typeof body.model === "string" ? body.model : "";
+    const messages = body.messages;
+    if (!keyId) {
+      return reply.code(400).send({ error: { message: "keyId is required", type: "viate_error" } });
+    }
+    if (!model) {
+      return reply.code(400).send({ error: { message: "model is required", type: "viate_error" } });
+    }
+    if (!Array.isArray(messages)) {
+      return reply.code(400).send({ error: { message: "messages is required", type: "viate_error" } });
+    }
+    const key = options.store.listApiKeys(user.id).find((item) => item.id === keyId);
+    if (!key) {
+      return reply.code(404).send({ error: { message: "api key not found", type: "viate_error" } });
+    }
+    // keyId is the portal selector. Dispatch must see the same non-streaming body /v1 would.
+    request.body = { model, messages, stream: false };
+    return options.dispatchChat(request, reply, "chatCompletions", key);
   });
 }
 

@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastif
 import type { ProviderHandler } from "@viateai/sdk";
 import type { PluginLoadFailure } from "@viateai/plugin-manager";
 import { registerAdminRoutes, type PluginOperator } from "./admin.js";
-import { registerChatRoute, type ModelPriceLookup } from "./chat.js";
+import { registerChatRoute, type ChatRouteOptions, type ModelPriceLookup } from "./chat.js";
 import { registerAdminStatic } from "./static.js";
 import { registerOAuthRoutes } from "./oauth.js";
 import { registerPortalRoutes } from "./portal.js";
@@ -123,7 +123,7 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
     subscriptions.start();
   }
 
-  await registerChatRoute(app, {
+  const chat: ChatRouteOptions = {
     providers: options.providers ?? [],
     authenticateClient: store ? (secret) => store.verifyApiKey(secret) : undefined,
     store,
@@ -131,7 +131,8 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
     modelPrices: options.modelPrices,
     userMaxInflight: options.userMaxInflight,
     connectionMaxInflight: options.connectionMaxInflight,
-  });
+  };
+  const dispatchChat = await registerChatRoute(app, chat);
 
   if (options.pluginManager && store) {
     await registerAdminRoutes(app, {
@@ -150,7 +151,7 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
 
   if (store) {
     const loginLimiter = new LoginRateLimiter();
-    await registerPortalRoutes(app, { store, loginLimiter });
+    await registerPortalRoutes(app, { store, loginLimiter, dispatchChat });
     await registerOAuthRoutes(app, { store, publicUrl: options.publicUrl ?? null, loginLimiter });
     await registerServiceRoutes(app, { store });
     await registerPaymentRoutes(app, store, options.payments ?? loadPaymentRuntime({}));

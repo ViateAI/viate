@@ -279,6 +279,10 @@ export function setCsrf(token: string | null): void {
   csrfToken = token;
 }
 
+export function currentCsrf(): string | null {
+  return csrfToken;
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   const method = (init.method ?? "GET").toUpperCase();
