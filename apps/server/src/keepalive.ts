@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
-import type { ProviderConnection, ProviderHandler } from "@viateai/sdk";
+import type { ProviderHandler } from "@viateai/sdk";
 import { pluginLoggerFromFastify } from "./plugin-log.js";
-import type { AdminStore } from "./store.js";
+import type { AdminStore, ResolvedConnection } from "./store.js";
 
 export const KEEPALIVE_BACKOFF_MIN_MS = 60_000;
 export const KEEPALIVE_BACKOFF_MAX_MS = 5 * 60_000;
@@ -55,7 +55,7 @@ export function createKeepaliveScheduler(options: {
     return current;
   };
 
-  const run = async (connection: ProviderConnection, reason: KeepaliveReason): Promise<void> => {
+  const run = async (connection: ResolvedConnection, reason: KeepaliveReason): Promise<void> => {
     const provider = providers.get(connection.providerId);
     if (!provider?.keepalive) {
       return;

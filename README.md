@@ -226,6 +226,8 @@ Install rejects a package with no `viate.entry`. The entry must export `definePl
 
 `@viateai/sdk` is the host SDK. The installer removes it from the plugin dependency set so pnpm does not install a second copy.
 
+Providers can declare non-secret `connectionSettings` (`boolean` or `select`). Configure and save them separately for each connection in the admin console. The next request passes the selected connection's saved values as `ProviderConnection.settings`, including when routing retries another connection. Restoring defaults clears the stored values; unconfigured connections pass `{}` and the plugin applies its own defaults.
+
 `add`, `update`, and `remove` stage a pending workspace. The server applies it on the next start. Until then the previous active set stays loaded.
 
 ## CLI

@@ -38,12 +38,24 @@ export type ProviderConnection = {
   connectionId: string;
   providerId: string;
   credentials: unknown;
+  /** Stored connection settings. Unconfigured connections pass `{}`. */
+  settings: Record<string, unknown>;
 };
 
 export type CredentialFieldOption = {
   label: string;
   value: string;
 };
+
+export type ConnectionSettingField = {
+  key: string;
+  label: string;
+  description?: string;
+  defaultValue: boolean | string;
+} & (
+  | { kind: "boolean" }
+  | { kind: "select"; options: CredentialFieldOption[] }
+);
 
 export type CredentialField = {
   key: string;
@@ -233,6 +245,7 @@ export type ProviderHandler = {
   id: string;
   authMethods?: AuthMethod[];
   credentialsForm?: CredentialField[];
+  connectionSettings?: ConnectionSettingField[];
   normalizeCredentials?(input: unknown): CredentialsWrite | Promise<CredentialsWrite>;
   startOAuth?(ctx: OAuthStartContext): Promise<OAuthStartResult>;
   exchangeOAuth?(input: OAuthExchangeInput): Promise<CredentialsWrite>;

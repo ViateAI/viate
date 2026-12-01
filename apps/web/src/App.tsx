@@ -15,6 +15,7 @@ import {
   type PublicEndpointType,
   type AuthMethod,
   type CredentialField,
+  type ConnectionSettingField,
   type GatewayUser,
   type OAuthStart,
   type OperationLog,
@@ -22,6 +23,7 @@ import {
 } from "./api";
 import { balanceSummary, BalancesPage } from "./balances";
 import { ChannelsPage } from "./channels";
+import { createConnectionListRefresh } from "./connection-list-refresh";
 import { ConfirmDialog, useDialogDismiss } from "./dialog";
 import { formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
@@ -782,19 +784,25 @@ function ConnectionsPage({
   const [plugins, setPlugins] = useState<AdminPlugin[] | null>(null);
   const [subscriptions, setSubscriptions] = useState<SubscriptionView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<Connection | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState<Connection | null>(null);
+  const [listRefresh] = useState(createConnectionListRefresh);
+  const editing = connections?.find((connection) => connection.id === editingId);
 
   async function refresh() {
-    const [connectionResult, pluginResult, subscriptionResult] = await Promise.all([
-      api<{ connections: Connection[] }>("/api/admin/connections"),
-      api<{ plugins: AdminPlugin[] }>("/api/admin/plugins"),
-      api<{ subscriptions: SubscriptionView[] }>("/api/admin/subscriptions"),
-    ]);
-    setConnections(connectionResult.connections);
-    setPlugins(pluginResult.plugins);
-    setSubscriptions(subscriptionResult.subscriptions);
+    await listRefresh.run(
+      () => Promise.all([
+        api<{ connections: Connection[] }>("/api/admin/connections"),
+        api<{ plugins: AdminPlugin[] }>("/api/admin/plugins"),
+        api<{ subscriptions: SubscriptionView[] }>("/api/admin/subscriptions"),
+      ]),
+      ([connectionResult, pluginResult, subscriptionResult]) => {
+        setConnections(connectionResult.connections);
+        setPlugins(pluginResult.plugins);
+        setSubscriptions(subscriptionResult.subscriptions);
+      },
+    );
   }
 
   useEffect(() => {
@@ -807,7 +815,7 @@ function ConnectionsPage({
     }
     const connection = connections.find((candidate) => candidate.id === editConnectionId);
     if (connection) {
-      setEditing(connection);
+      setEditingId(connection.id);
     }
     onEditHandled();
   }, [connections, editConnectionId, onEditHandled]);
@@ -861,7 +869,7 @@ function ConnectionsPage({
             ) : null}
           </div>
           <div className="row-actions">
-            <button type="button" disabled={orphan} onClick={() => setEditing(connection)}>{m.action_configure()}</button>
+            <button type="button" disabled={orphan} onClick={() => setEditingId(connection.id)}>{m.action_configure()}</button>
             <button
               type="button"
               disabled={orphan || !connection.hasCredentials}
@@ -910,13 +918,20 @@ function ConnectionsPage({
       ) : null}
       {editing ? (
         <ConnectionDialog
+          key={editing.id}
           existing={editing}
           plugins={plugins ?? []}
-          onCancel={() => setEditing(null)}
+          onCancel={() => setEditingId(null)}
           onSaved={async () => {
             await refresh();
-            setEditing(null);
+            setEditingId(null);
             onNotice(m.connections_saved());
+          }}
+          onSettingsSaved={({ id, settings }) => {
+            listRefresh.settingsSaved();
+            setConnections((current) => current?.map((connection) =>
+              connection.id === id ? { ...connection, settings } : connection,
+            ) ?? null);
           }}
         />
       ) : null}
@@ -948,11 +963,13 @@ function ConnectionDialog({
   plugins,
   onCancel,
   onSaved,
+  onSettingsSaved,
 }: {
   existing: Connection | null;
   plugins: AdminPlugin[];
   onCancel: () => void;
   onSaved: () => Promise<void>;
+  onSettingsSaved?: (connection: Connection) => void;
 }) {
   const loaded = loadedPlugins(plugins);
   const initialProviderId = existing?.providerId ?? loaded[0]?.id ?? "";
@@ -976,6 +993,7 @@ function ConnectionDialog({
   const titleId = useId();
   const selectedProviderId = existing?.providerId ?? providerId;
   const plugin = plugins.find((item) => item.id === selectedProviderId) ?? null;
+  const settingsFields = plugin?.connectionSettings ?? [];
   const methods = plugin?.authMethods ?? [];
   const method = methods.find((item) => item.id === methodId) ?? methods[0];
   const credentialFields = method?.type === "credentials" ? method.fields : [];
@@ -999,6 +1017,20 @@ function ConnectionDialog({
   function markBusy(value: boolean) {
     busyRef.current = value;
     setBusy(value);
+  }
+
+  async function saveSettings(connectionId: string, settings: Connection["settings"]) {
+    markBusy(true);
+    try {
+      const { connection } = await api<{ connection: Connection }>(`/api/admin/connections/${connectionId}/settings`, {
+        method: "PUT",
+        body: JSON.stringify({ settings }),
+      });
+      onSettingsSaved?.(connection);
+      return connection.settings;
+    } finally {
+      markBusy(false);
+    }
   }
 
   async function dismiss() {
@@ -1264,6 +1296,14 @@ function ConnectionDialog({
             <textarea value={pasteCode} onChange={(event) => setPasteCode(event.target.value)} rows={4} required />
           </label>
         ) : null}
+        {existing && settingsFields.length > 0 ? (
+          <ConnectionSettingsFields
+            fields={settingsFields}
+            stored={existing.settings}
+            busy={busy}
+            onSave={(settings) => saveSettings(existing.id, settings)}
+          />
+        ) : null}
         {error ? <p className="banner error" role="alert">{error}</p> : null}
         <div className="row-actions">
           {method?.type === "oauth" ? (
@@ -1278,7 +1318,7 @@ function ConnectionDialog({
             )
           ) : (
             <button className="primary" type="submit" disabled={busy || !selectedProviderId || (!existing && !method)}>
-              {busy ? m.busy_saving() : m.action_save()}
+              {busy ? m.busy_saving() : existing && settingsFields.length > 0 ? m.connections_save_details() : m.action_save()}
             </button>
           )}
           <button type="button" disabled={busy} onClick={() => void dismiss()}>
@@ -1336,6 +1376,113 @@ function CredentialFieldInput({
       {control}
     </label>
   );
+}
+
+function ConnectionSettingsFields({
+  fields,
+  stored,
+  busy,
+  onSave,
+}: {
+  fields: ConnectionSettingField[];
+  stored: Connection["settings"];
+  busy: boolean;
+  onSave: (settings: Connection["settings"]) => Promise<Connection["settings"]>;
+}) {
+  const [values, setValues] = useState(() => initialSettingValues(fields, stored));
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const configured = stored !== null;
+
+  async function save(settings: Connection["settings"]) {
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await onSave(settings);
+      setValues(initialSettingValues(fields, next));
+      setNotice(next === null ? m.connections_settings_restored() : m.connections_settings_saved());
+    } catch (err) {
+      setError(isApiError(err) ? err.message : m.error_save());
+    }
+  }
+
+  return (
+    <fieldset className="connection-settings">
+      <legend>{m.connections_settings()}</legend>
+      <p className="meta">{configured ? m.connections_settings_saved_hint() : m.connections_settings_default_hint()}</p>
+      {fields.map((field) =>
+        field.kind === "boolean" ? (
+          <label className="check" key={field.key}>
+            <input
+              type="checkbox"
+              checked={values[field.key] === true}
+              disabled={busy}
+              onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.checked }))}
+            />
+            <span>
+              {field.label}
+              {field.description ? <span className="field-hint meta">{field.description}</span> : null}
+            </span>
+          </label>
+        ) : (
+          <label key={field.key}>
+            {field.label}
+            {field.description ? <span className="field-hint meta">{field.description}</span> : null}
+            <select
+              value={typeof values[field.key] === "string" ? String(values[field.key]) : ""}
+              disabled={busy}
+              onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+            >
+              {field.options.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+        ),
+      )}
+      {error ? <p className="banner error" role="alert">{error}</p> : null}
+      <div className="row-actions">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void save(currentSettings(fields, values))}
+        >
+          {busy ? m.busy_saving() : m.connections_settings_save()}
+        </button>
+        <button type="button" disabled={busy || !configured} onClick={() => void save(null)}>
+          {m.connections_settings_restore()}
+        </button>
+      </div>
+      {notice ? <p className="meta" role="status">{notice}</p> : null}
+    </fieldset>
+  );
+}
+
+function initialSettingValues(
+  fields: ConnectionSettingField[],
+  stored: Record<string, unknown> | null,
+): Record<string, boolean | string> {
+  const values: Record<string, boolean | string> = {};
+  for (const field of fields) {
+    const storedValue = stored?.[field.key];
+    if (field.kind === "boolean") {
+      values[field.key] = typeof storedValue === "boolean" ? storedValue : field.defaultValue === true;
+      continue;
+    }
+    values[field.key] = typeof storedValue === "string" ? storedValue : String(field.defaultValue);
+  }
+  return values;
+}
+
+function currentSettings(
+  fields: ConnectionSettingField[],
+  values: Record<string, boolean | string>,
+): Record<string, unknown> {
+  const settings: Record<string, unknown> = {};
+  for (const field of fields) {
+    settings[field.key] = values[field.key];
+  }
+  return settings;
 }
 
 function DeviceCodePanel({

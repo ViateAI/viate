@@ -23,6 +23,7 @@ function member(connectionId: string, providerId = "openai-compatible"): Publish
     keepaliveStatus: "ok",
     createdAt: "2026-01-01T00:00:00.000Z",
     credentials: {},
+    settings: {},
   };
 }
 

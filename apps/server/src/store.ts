@@ -67,6 +67,7 @@ export type StoredConnection = {
   subscriptionPlan: string | null;
   createdAt: string;
   updatedAt: string;
+  settings: Record<string, unknown> | null;
 };
 
 export type StoredModel = {
@@ -384,6 +385,7 @@ export type PublishedMember = {
   keepaliveStatus: KeepaliveStatus;
   createdAt: string;
   credentials: unknown;
+  settings: Record<string, unknown>;
   custom?: boolean;
   endpointTypes?: ProxyEndpointType[] | null;
 };
@@ -443,6 +445,7 @@ type ConnectionRow = {
   subscription_at: string | null;
   subscription_due_at: string | null;
   subscription_plan: string | null;
+  settings: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -599,6 +602,7 @@ export class AdminStore {
         subscription_at TEXT,
         subscription_due_at TEXT,
         subscription_plan TEXT,
+        settings TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -720,6 +724,7 @@ export class AdminStore {
     migrateConnections(db);
     migrateConnectionModels(db);
     migrateSubscription(db);
+    migrateConnectionSettings(db);
     migrateUsers(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS user_balance_holds (
@@ -814,6 +819,14 @@ export class AdminStore {
     this.db
       .prepare("UPDATE connections SET display_label = ?, updated_at = ? WHERE id = ?")
       .run(label, new Date().toISOString(), id);
+    return this.requireConnection(id);
+  }
+
+  setConnectionSettings(id: string, settings: Record<string, unknown> | null): StoredConnection {
+    this.requireRow(id);
+    this.db
+      .prepare("UPDATE connections SET settings = ?, updated_at = ? WHERE id = ?")
+      .run(settings === null ? null : JSON.stringify(settings), new Date().toISOString(), id);
     return this.requireConnection(id);
   }
 
@@ -1195,7 +1208,7 @@ export class AdminStore {
     const rows = this.db
       .prepare(
         `SELECT c.id AS connection_id, c.provider_id, c.display_label, c.keepalive_status,
-                c.credentials_enc, c.created_at, cm.model_id, cm.name, cm.context_length, cm.custom, cm.endpoint_types
+                c.credentials_enc, c.settings, c.created_at, cm.model_id, cm.name, cm.context_length, cm.custom, cm.endpoint_types
          FROM connection_models cm
          INNER JOIN connections c ON c.id = cm.connection_id
          WHERE ${clauses.join(" AND ")}
@@ -1207,6 +1220,7 @@ export class AdminStore {
       display_label: string | null;
       keepalive_status: string;
       credentials_enc: string;
+      settings: string | null;
       created_at: string;
       model_id: string;
       name: string;
@@ -1226,6 +1240,7 @@ export class AdminStore {
         keepaliveStatus: (row.keepalive_status as KeepaliveStatus) || "idle",
         createdAt: row.created_at,
         credentials: JSON.parse(decryptSecret(this.key, row.credentials_enc)) as unknown,
+        settings: readStoredSettings(row.settings) ?? {},
         custom,
         endpointTypes: custom ? readStoredEndpointTypes(row.endpoint_types) : null,
       };
@@ -3468,6 +3483,7 @@ export class AdminStore {
       subscriptionPlan: row.subscription_plan,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      settings: readStoredSettings(row.settings),
     };
   }
 
@@ -3793,6 +3809,28 @@ function migrateSubscription(db: DatabaseSync): void {
       FOREIGN KEY (connection_id) REFERENCES connections(id) ON DELETE CASCADE
     );
   `);
+}
+
+function migrateConnectionSettings(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(connections)").all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === "settings")) {
+    db.exec("ALTER TABLE connections ADD COLUMN settings TEXT");
+  }
+}
+
+function readStoredSettings(raw: string | null | undefined): Record<string, unknown> | null {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 function releaseOutstandingHolds(db: DatabaseSync): void {

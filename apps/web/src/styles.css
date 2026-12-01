@@ -608,6 +608,41 @@ textarea {
   color: var(--muted-foreground);
 }
 
+.connection-settings {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 0;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.connection-settings legend {
+  padding: 0 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.connection-settings .check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.connection-settings .check input {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin-top: 2px;
+  accent-color: var(--primary);
+}
+
+.connection-settings .row-actions {
+  justify-content: flex-start;
+}
+
 .endpoint-choices {
   display: flex;
   flex-wrap: wrap;

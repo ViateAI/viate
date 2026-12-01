@@ -8,6 +8,7 @@ import {
 } from "@viateai/plugin-manager";
 import type {
   AuthMethod,
+  ConnectionSettingField,
   OAuthStartResult,
   ProviderHandler,
 } from "@viateai/sdk";
@@ -71,6 +72,7 @@ export type AdminPluginView = {
   hasKeepalive: boolean;
   hasSubscription: boolean;
   advertisedEndpointTypes: ProxyEndpointType[];
+  connectionSettings: ConnectionSettingField[];
 };
 
 export type PluginOperationResult = {
@@ -388,6 +390,28 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     }
   });
 
+  app.put("/api/admin/connections/:id/settings", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const stored = options.store.getConnection(id);
+    if (!stored) {
+      return reply.code(404).send({ error: { message: "connection not found", type: "viate_error" } });
+    }
+    const provider = providers.get(stored.providerId);
+    if (!provider) {
+      return reply.code(400).send({ error: { message: `provider not loaded: ${stored.providerId}`, type: "viate_error" } });
+    }
+    const body = asRecord(request.body);
+    if (!("settings" in body)) {
+      return reply.code(400).send({ error: { message: "settings is required", type: "viate_error" } });
+    }
+    try {
+      const settings = validateConnectionSettings(provider.connectionSettings, body.settings);
+      return { connection: options.store.setConnectionSettings(id, settings) };
+    } catch (error) {
+      return sendInputError(reply, error);
+    }
+  });
+
   app.post("/api/admin/connections/:id/activate", async (request, reply) => {
     const { id } = request.params as { id: string };
     const stored = options.store.getConnection(id);
@@ -586,6 +610,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
           connectionId: stored.id,
           providerId: stored.providerId,
           credentials: options.store.getCredentials(id),
+          settings: stored.settings ?? {},
         },
       );
       return options.store.replaceConnectionModels(
@@ -1007,6 +1032,7 @@ function toPluginViews(
       authMethods: authMethodsFor(provider),
       hasKeepalive: Boolean(provider?.keepalive),
       hasSubscription: Boolean(provider?.subscription),
+      connectionSettings: provider?.connectionSettings ?? [],
       advertisedEndpointTypes: plugin.id
         ? store.getAdvertisedEndpointTypes(plugin.id)
         : [...VIATE_DEFAULT_ENDPOINT_TYPES],
@@ -1090,6 +1116,38 @@ function inputError(message: string): Error {
   const error = new Error(message) as Error & { statusCode?: number };
   error.statusCode = 400;
   return error;
+}
+
+function validateConnectionSettings(
+  fields: ConnectionSettingField[] | undefined,
+  value: unknown,
+): Record<string, unknown> | null {
+  if (value === null) {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw inputError("settings must be an object or null");
+  }
+  const declared = new Map((fields ?? []).map((field) => [field.key, field]));
+  const settings: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const field = declared.get(key);
+    if (!field) {
+      throw inputError(`unknown setting: ${key}`);
+    }
+    if (field.kind === "boolean") {
+      if (typeof entry !== "boolean") {
+        throw inputError(`setting ${key} must be a boolean`);
+      }
+      settings[key] = entry;
+      continue;
+    }
+    if (typeof entry !== "string" || !field.options.some((option) => option.value === entry)) {
+      throw inputError(`setting ${key} is not an allowed option`);
+    }
+    settings[key] = entry;
+  }
+  return settings;
 }
 
 function passwordMatches(expected: string, provided: string): boolean {

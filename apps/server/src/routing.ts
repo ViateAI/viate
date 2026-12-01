@@ -190,6 +190,7 @@ export async function dispatchRouted(
         connectionId: member.connectionId,
         providerId: member.providerId,
         credentials: member.credentials,
+        settings: member.settings,
       };
       const attemptStarted = Date.now();
       if (trace) {

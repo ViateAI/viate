@@ -27,12 +27,23 @@ export type AdminPlugin = {
   hasKeepalive: boolean;
   hasSubscription: boolean;
   advertisedEndpointTypes: PublicEndpointType[];
+  connectionSettings: ConnectionSettingField[];
 };
 
 export type CredentialFieldOption = {
   label: string;
   value: string;
 };
+
+export type ConnectionSettingField = {
+  key: string;
+  label: string;
+  description?: string;
+  defaultValue: boolean | string;
+} & (
+  | { kind: "boolean" }
+  | { kind: "select"; options: CredentialFieldOption[] }
+);
 
 export type CredentialField = {
   key: string;
@@ -83,6 +94,7 @@ export type Connection = {
   keepaliveAt: string | null;
   createdAt: string;
   updatedAt: string;
+  settings: Record<string, unknown> | null;
 };
 
 export type SubscriptionLevel = "ok" | "low" | "exhausted" | "unknown";

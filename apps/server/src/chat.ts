@@ -563,7 +563,8 @@ async function pollVideo(
     return viateError(reply, 403, "forbidden");
   }
   const store = options.store;
-  if (!store || !store.getConnection(job.connectionId)) {
+  const stored = store?.getConnection(job.connectionId) ?? null;
+  if (!store || !stored) {
     return viateError(reply, 404, "unknown video request");
   }
   const credentials = store.getCredentials(job.connectionId);
@@ -580,7 +581,12 @@ async function pollVideo(
   try {
     const upstream = await handler(
       { body, headers: pickAllowedHeaders(request.headers, INBOUND_HEADER_ALLOWLIST), signal },
-      { connectionId: job.connectionId, providerId: job.providerId, credentials },
+      {
+        connectionId: job.connectionId,
+        providerId: job.providerId,
+        credentials,
+        settings: stored.settings ?? {},
+      },
     );
     const { exchange, tap } = tapExchange(upstream, startedAt, { core: signal });
     const sent = sendUpstream(reply, exchange);
