@@ -20,7 +20,7 @@ import {
   endpointForCapability,
   isStreamRequest,
   redactLogError,
-  requestModelFrom,
+  rawRequestModelFrom,
   type AbnormalPhaseInput,
   type RequestLogEndpoint,
   type RequestLogOutcome,
@@ -205,6 +205,9 @@ async function dispatch(
   let billedRatioNumerator = 1;
   let billedRatioDenominator = 1;
   let ownedBody: ReadableStream<Uint8Array> | null = null;
+  const rawModel = rawRequestModelFrom(request.body);
+  const requestedModel = rawModel?.trim() || null;
+  let rawAliasModel: string | null = null;
   const settle = (inputTokens: number, outputTokens: number, cacheReadTokens = 0, includePerRequest = false) => {
     if (!admitted || !billRequestId || !billUserId || !options.store) {
       return;
@@ -306,6 +309,10 @@ async function dispatch(
       clock.detach();
       return viateError(reply, 404, "unknown model");
     }
+    const effectiveModel = requestedModel ? options.store.resolveModelAlias(requestedModel) : null;
+    if (effectiveModel !== requestedModel) {
+      rawAliasModel = rawModel;
+    }
     if (capability === "audioTranscriptions" || capability === "audioSpeech") {
       assertAudioRequest(capability, request.body);
     }
@@ -314,10 +321,9 @@ async function dispatch(
       throw Object.assign(new Error("channel not available"), { statusCode: 403 });
     }
     if (channel && options.store) {
-      const requested = requestModelFrom(request.body);
       if (
-        requested &&
-        !channelMatchesModel(channel.rule, parseRequestModel(requested, providers.keys()).modelId)
+        effectiveModel &&
+        !channelMatchesModel(channel.rule, parseRequestModel(effectiveModel, providers.keys()).modelId)
       ) {
         throw Object.assign(new Error("model not available"), { statusCode: 403 });
       }
@@ -327,13 +333,12 @@ async function dispatch(
       billedRatioDenominator = channel.ratioDenominator;
     }
     if (billUserId && options.store) {
-      const model = requestModelFrom(request.body);
-      if (model) {
+      if (effectiveModel) {
         const catalog = options.modelPrices;
         if (!catalog?.ready) {
           throw Object.assign(new Error("model prices unavailable"), { statusCode: 503 });
         }
-        const rate = catalog.lookup(model);
+        const rate = catalog.lookup(effectiveModel);
         if (!rate) {
           throw Object.assign(new Error("model price unavailable"), { statusCode: 400 });
         }
@@ -426,7 +431,7 @@ async function dispatch(
           status: exchange.status,
           outcome,
           endpoint: endpointForCapability(capability),
-          requestModel: routed.requestModel,
+          requestModel: rawAliasModel ?? routed.requestModel,
           upstreamModel: routed.upstreamModel,
           providerId: routed.providerId,
           connectionId: routed.connectionId,
@@ -453,7 +458,7 @@ async function dispatch(
           status: clientAborted ? 499 : coreTimedOut ? 504 : 500,
           outcome: classifyOutcome(500, clientAborted, coreTimedOut, readFailed),
           endpoint: endpointForCapability(capability),
-          requestModel: routed.requestModel,
+          requestModel: rawAliasModel ?? routed.requestModel,
           upstreamModel: routed.upstreamModel,
           providerId: routed.providerId,
           connectionId: routed.connectionId,
@@ -499,7 +504,7 @@ async function dispatch(
         status,
         outcome,
         endpoint: endpointForCapability(capability),
-        requestModel: requestModelFrom(request.body),
+        requestModel: rawAliasModel ?? requestedModel,
         upstreamModel: lastAttempt?.upstreamModel ?? null,
         providerId: lastAttempt?.providerId ?? null,
         connectionId: lastAttempt?.connectionId ?? null,

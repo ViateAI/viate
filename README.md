@@ -181,6 +181,8 @@ Advertised endpoint types label `GET /v1/models`. They do not close request rout
 
 A channel allows every published model (`all`) or an exact model-id list (`models`). It does not name a provider. Routing uses published connections for that model id. A `models` list does not grow when later models are published.
 
+A model alias maps one exact client `model` string onto another. `GET /api/admin/model-aliases` lists `{ alias, target, createdAt, updatedAt }`. `PUT /api/admin/model-aliases?alias=<alias>` with `{ "target" }` creates or replaces one, and `DELETE /api/admin/model-aliases?alias=<alias>` removes it. Encode the alias as a query value (for example, with `URLSearchParams`). Both strings are trimmed, must be non-empty, and must differ. The target cannot itself be an alias, and the alias cannot be another alias's target, so a request resolves once. The target does not have to be published. Resolution trims the client model for matching, happens before `provider/model` pin parsing, and wins over a published model of the same name. Channel checks, prices, member selection, the LKGP key, and the upstream `model` all use the target. On a match, request logs keep the original client string, including surrounding whitespace, in `request_model`. Unmatched requests retain the existing trimmed log value. The response `model` is not rewritten. A target with no published member is 404 `unknown model: <alias>`. Aliases are not listed by `GET /v1/models`.
+
 ## Authentication
 
 `/v1` accepts `Authorization: Bearer <key>` or `x-api-key`. Admin and portal cookies do not authenticate `/v1`. A missing key, an unknown key, or a data directory with no client keys returns 401 `invalid api key`.

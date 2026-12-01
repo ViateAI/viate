@@ -424,11 +424,25 @@ export type AdminPublishedModel = {
   providers: AdminPublishedProvider[];
 };
 
+export type ModelAlias = {
+  alias: string;
+  target: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 type LkgpRecord = {
   modelKey: string;
   providerId: string;
   connectionId: string;
   updatedAt: string;
+};
+
+type ModelAliasRow = {
+  alias: string;
+  target: string;
+  created_at: string;
+  updated_at: string;
 };
 
 type ConnectionRow = {
@@ -646,6 +660,12 @@ export class AdminStore {
         model_key TEXT PRIMARY KEY,
         provider_id TEXT NOT NULL,
         connection_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS model_aliases (
+        alias TEXT PRIMARY KEY,
+        target TEXT NOT NULL,
+        created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS provider_advertised_endpoints (
@@ -1604,6 +1624,71 @@ export class AdminStore {
       .run(modelKey, providerId, connectionId, new Date().toISOString());
   }
 
+  listModelAliases(): ModelAlias[] {
+    const rows = this.db
+      .prepare("SELECT alias, target, created_at, updated_at FROM model_aliases ORDER BY alias ASC")
+      .all() as ModelAliasRow[];
+    return rows.map((row) => toModelAlias(row));
+  }
+
+  resolveModelAlias(requestModel: string): string {
+    const name = requestModel.trim();
+    if (!name) {
+      return requestModel;
+    }
+    const row = this.db.prepare("SELECT target FROM model_aliases WHERE alias = ?").get(name) as
+      | { target: string }
+      | undefined;
+    return row?.target ?? requestModel;
+  }
+
+  upsertModelAlias(alias: string, target: string): ModelAlias {
+    const name = requiredAliasPart(alias, "alias is required");
+    const dest = requiredAliasPart(target, "target is required");
+    if (name === dest) {
+      throw Object.assign(new Error("alias cannot equal target"), { statusCode: 400 });
+    }
+    const now = new Date().toISOString();
+    this.db.exec("BEGIN");
+    try {
+      const targetIsAlias = this.db.prepare("SELECT 1 AS ok FROM model_aliases WHERE alias = ?").get(dest) as
+        | { ok: number }
+        | undefined;
+      if (targetIsAlias) {
+        throw Object.assign(new Error("target is an alias"), { statusCode: 400 });
+      }
+      const aliasIsTarget = this.db
+        .prepare("SELECT 1 AS ok FROM model_aliases WHERE target = ? AND alias != ?")
+        .get(name, name) as { ok: number } | undefined;
+      if (aliasIsTarget) {
+        throw Object.assign(new Error("alias is already a target"), { statusCode: 400 });
+      }
+      const existing = this.db.prepare("SELECT 1 AS ok FROM model_aliases WHERE alias = ?").get(name) as
+        | { ok: number }
+        | undefined;
+      if (existing) {
+        this.db.prepare("UPDATE model_aliases SET target = ?, updated_at = ? WHERE alias = ?").run(dest, now, name);
+      } else {
+        this.db
+          .prepare("INSERT INTO model_aliases (alias, target, created_at, updated_at) VALUES (?, ?, ?, ?)")
+          .run(name, dest, now, now);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.requireModelAlias(name);
+  }
+
+  deleteModelAlias(alias: string): void {
+    const name = alias.trim();
+    const result = name ? this.db.prepare("DELETE FROM model_aliases WHERE alias = ?").run(name) : { changes: 0 };
+    if (Number(result.changes) === 0) {
+      throw Object.assign(new Error("alias not found"), { statusCode: 404 });
+    }
+  }
+
   private groupPublishedMembers(members: PublishedMember[]): Map<string, PublishedMember[]> {
     const grouped = new Map<string, PublishedMember[]>();
     for (const member of members) {
@@ -1693,6 +1778,16 @@ export class AdminStore {
       storedSet[providerId] = true;
     }
     return [...stored, ...firstSeen.filter((providerId) => !storedSet[providerId])];
+  }
+
+  private requireModelAlias(alias: string): ModelAlias {
+    const row = this.db
+      .prepare("SELECT alias, target, created_at, updated_at FROM model_aliases WHERE alias = ?")
+      .get(alias) as ModelAliasRow | undefined;
+    if (!row) {
+      throw Object.assign(new Error("alias not found"), { statusCode: 404 });
+    }
+    return toModelAlias(row);
   }
 
   private prunePublishedModelProviders(modelId: string, contributing: string[]): void {
@@ -4510,4 +4605,21 @@ function requestLogWhere(query: {
     params.push(query.before.slice(0, split), query.before.slice(0, split), query.before.slice(split + 1));
   }
   return { sql: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", params };
+}
+
+function toModelAlias(row: ModelAliasRow): ModelAlias {
+  return {
+    alias: row.alias,
+    target: row.target,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function requiredAliasPart(value: string, message: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw Object.assign(new Error(message), { statusCode: 400 });
+  }
+  return trimmed;
 }

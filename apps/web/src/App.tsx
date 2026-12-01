@@ -23,6 +23,7 @@ import {
 } from "./api";
 import { balanceSummary, BalancesPage } from "./balances";
 import { ChannelsPage } from "./channels";
+import { ModelAliasesPanel } from "./aliases";
 import { createConnectionListRefresh } from "./connection-list-refresh";
 import { ConfirmDialog, useDialogDismiss } from "./dialog";
 import { formatDateTime } from "./format";
@@ -1914,6 +1915,7 @@ function ModelsPage({
 
   return (
     <section className="stack">
+      <ModelAliasesPanel onNotice={onNotice} />
       <div className="toolbar model-toolbar">
         <label className="connection-picker">
           {m.models_connection()}

@@ -85,6 +85,7 @@ describe("dispatchRouted", () => {
       orderMembers: (items: PublishedMember[]) => items,
       getLkgp: () => null,
       setLkgp: () => undefined,
+      resolveModelAlias: (model: string) => model,
     } as unknown as AdminStore;
     const routed = await dispatchRouted(
       store,
@@ -877,5 +878,6 @@ function catalogStore(members: PublishedMember[]): AdminStore {
     orderMembers: (items: PublishedMember[]) => items,
     getLkgp: () => null,
     setLkgp: () => undefined,
+    resolveModelAlias: (model: string) => model,
   } as unknown as AdminStore;
 }

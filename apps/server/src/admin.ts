@@ -854,6 +854,31 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     }
   });
 
+  app.get("/api/admin/model-aliases", async () => {
+    return { aliases: options.store.listModelAliases() };
+  });
+
+  app.put("/api/admin/model-aliases", async (request, reply) => {
+    const body = asRecord(request.body);
+    if (typeof body.target !== "string") {
+      return reply.code(400).send({ error: { message: "target is required", type: "viate_error" } });
+    }
+    try {
+      return { alias: options.store.upsertModelAlias(aliasFrom(request), body.target) };
+    } catch (error) {
+      return sendStoreError(reply, error);
+    }
+  });
+
+  app.delete("/api/admin/model-aliases", async (request, reply) => {
+    try {
+      options.store.deleteModelAlias(aliasFrom(request));
+      return { ok: true };
+    } catch (error) {
+      return sendStoreError(reply, error);
+    }
+  });
+
   app.get("/api/admin/users/:id/channels", async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
@@ -1273,6 +1298,15 @@ function asRecord(value: unknown): Record<string, unknown> {
     return {};
   }
   return value as Record<string, unknown>;
+}
+
+function aliasFrom(request: FastifyRequest): string {
+  // Query values are already decoded and do not undergo path normalization.
+  const { alias } = asRecord(request.query);
+  if (typeof alias !== "string") {
+    throw Object.assign(new Error("alias is required"), { statusCode: 400 });
+  }
+  return alias;
 }
 
 function sendStoreError(reply: FastifyReply, error: unknown) {

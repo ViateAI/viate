@@ -109,7 +109,8 @@ export async function dispatchRouted(
   trace?: DispatchPhaseTrace,
 ): Promise<RoutedResult> {
   const requestModel = requestModelFromBody(request.body);
-  const published = resolvePublishedMembers(store, requestModel, providers.keys());
+  const routeModel = store.resolveModelAlias(requestModel);
+  const published = resolvePublishedMembers(store, routeModel, providers.keys());
   const members = allowedProviderIds
     ? published.filter((member) => allowedProviderIds.has(member.providerId))
     : published;
@@ -126,7 +127,7 @@ export async function dispatchRouted(
     sticky && sticky.expiresAt > Date.now() && members.some((member) => member.connectionId === sticky.connectionId)
       ? sticky.connectionId
       : undefined;
-  const lkgp = store.getLkgp(requestModel);
+  const lkgp = store.getLkgp(routeModel);
   const ordered = orderPool(members, {
     lkgpConnectionId: lkgp?.connectionId,
     stickyConnectionId,
@@ -254,7 +255,7 @@ export async function dispatchRouted(
         if (held.status >= 200 && held.status < 300) {
           dropHeld();
           await pendingDiscard;
-          store.setLkgp(requestModel, member.providerId, member.connectionId);
+          store.setLkgp(routeModel, member.providerId, member.connectionId);
           if (hash) {
             recordStickyBinding(hash, member.connectionId);
           }

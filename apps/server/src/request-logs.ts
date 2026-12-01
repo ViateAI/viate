@@ -257,12 +257,12 @@ export function fixedPhaseError(input: {
   return "gateway_error";
 }
 
-export function requestModelFrom(body: unknown): string | null {
+export function rawRequestModelFrom(body: unknown): string | null {
   if (!body || typeof body !== "object" || !("model" in body)) {
     return null;
   }
   const model = body.model;
-  return typeof model === "string" && model.trim() ? model.trim() : null;
+  return typeof model === "string" ? model : null;
 }
 
 export function isStreamRequest(body: unknown): boolean {
