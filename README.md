@@ -191,6 +191,8 @@ A model alias maps one exact client `model` string onto another. `GET /api/admin
 
 Customers create client keys at `/portal` (`POST /api/portal/keys`). A first-party OAuth client with `keys:write` can issue a `bot` key through `POST /api/service/users/:id/keys`. Admin can list and delete keys. It does not issue them.
 
+The admin console opens resource pages in view mode. Use the relevant create or edit action to open a form for that operation. A save notice applies to the operation just completed, not to the next form. If prices were saved but the list could not be reloaded, use **Refresh view** rather than submitting again. In the customer portal, browsing available channels does not create a key. Select **Create API key** to issue one and copy its full value before closing the receipt; the list shows only its prefix.
+
 Without `VIATE_ADMIN_PASSWORD`, every `/api/admin` route returns 503:
 
 ```json

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, isApiError } from "./api";
 import { ConfirmDialog } from "./dialog";
+import { EditDialog } from "./edit-dialog";
 import { m } from "./paraglide/messages.js";
 
 type ModelAlias = {
@@ -19,99 +20,32 @@ function aliasPath(alias: string): string {
 export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | null) => void }) {
   const [aliases, setAliases] = useState<ModelAlias[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [alias, setAlias] = useState("");
-  const [target, setTarget] = useState("");
-  const [editing, setEditing] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [editor, setEditor] = useState<{ row?: ModelAlias } | null>(null);
   const [confirm, setConfirm] = useState<ModelAlias | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  async function refresh() {
-    const result = await api<{ aliases: ModelAlias[] }>(aliasesPath);
-    setAliases(result.aliases);
-  }
-
   useEffect(() => {
-    refresh().catch((err) => setError(isApiError(err) ? err.message : m.error_load_aliases()));
+    api<{ aliases: ModelAlias[] }>(aliasesPath)
+      .then((result) => setAliases(result.aliases))
+      .catch((err) => setError(isApiError(err) ? err.message : m.error_load_aliases()));
   }, []);
 
-  function reset() {
-    setEditing(null);
-    setAlias("");
-    setTarget("");
+  function openEditor(row?: ModelAlias) {
+    onNotice(null);
+    setEditor({ row });
   }
 
   return (
     <section className="stack" aria-labelledby="model-aliases-title">
+      <div className="resource-section-heading">
+        <h2 id="model-aliases-title">{m.aliases_title()}</h2>
+        <button type="button" disabled={!aliases} onClick={() => openEditor()}>{m.aliases_add()}</button>
+      </div>
       {error ? <p className="banner error" role="alert">{error}</p> : null}
-      <form
-        className="panel form"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          const name = editing ?? alias.trim();
-          const dest = target.trim();
-          if (!name || !dest || busy) {
-            return;
-          }
-          setBusy(true);
-          setError(null);
-          onNotice(null);
-          try {
-            await api(aliasPath(name), {
-              method: "PUT",
-              body: JSON.stringify({ target: dest }),
-            });
-            reset();
-            await refresh();
-            onNotice(m.aliases_saved());
-          } catch (err) {
-            setError(isApiError(err) ? err.message : m.error_save());
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <div className="panel-header">
-          <h2 id="model-aliases-title">{editing ? m.aliases_edit() : m.aliases_title()}</h2>
-          <p className="meta">{m.aliases_hint()}</p>
-        </div>
-        <label>
-          {m.aliases_alias()}
-          <input
-            value={alias}
-            onChange={(event) => setAlias(event.target.value)}
-            placeholder={m.aliases_alias_placeholder()}
-            autoComplete="off"
-            disabled={busy || editing !== null}
-            required
-          />
-        </label>
-        <label>
-          {m.aliases_target()}
-          <input
-            value={target}
-            onChange={(event) => setTarget(event.target.value)}
-            placeholder={m.aliases_target_placeholder()}
-            autoComplete="off"
-            disabled={busy}
-            required
-          />
-        </label>
-        <div className="row-actions">
-          <button className="primary" type="submit" disabled={busy || !alias.trim() || !target.trim()}>
-            {busy ? m.busy_saving() : editing ? m.action_save() : m.aliases_add()}
-          </button>
-          {editing ? (
-            <button className="ghost" type="button" disabled={busy} onClick={reset}>
-              {m.action_cancel()}
-            </button>
-          ) : null}
-        </div>
-      </form>
-      {aliases === null ? <p className="meta">{m.aliases_loading()}</p> : null}
+      {aliases === null && !error ? <p className="meta">{m.aliases_loading()}</p> : null}
       {aliases && aliases.length === 0 ? <p className="meta">{m.aliases_empty()}</p> : null}
       {aliases?.map((row) => (
-        <article className={editing === row.alias ? "resource is-editing" : "resource"} key={row.alias}>
+        <article className="resource" key={row.alias}>
           <div className="resource-main">
             <div className="resource-title-row">
               <h2><code>{row.alias}</code></h2>
@@ -120,15 +54,7 @@ export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | nul
             </div>
           </div>
           <div className="row-actions">
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(row.alias);
-                setAlias(row.alias);
-                setTarget(row.target);
-                setError(null);
-              }}
-            >
+            <button type="button" onClick={() => openEditor(row)}>
               {m.action_edit()}
             </button>
             <button className="danger" type="button" onClick={() => setConfirm(row)}>
@@ -137,6 +63,18 @@ export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | nul
           </div>
         </article>
       ))}
+      {editor ? (
+        <AliasEditor
+          row={editor.row}
+          onCancel={() => setEditor(null)}
+          onSaved={(alias) => {
+            setAliases((current) => current?.some((row) => row.alias === alias.alias)
+              ? current.map((row) => row.alias === alias.alias ? alias : row)
+              : [...(current ?? []), alias].sort((a, b) => a.alias.localeCompare(b.alias)));
+            onNotice(m.aliases_saved());
+          }}
+        />
+      ) : null}
       {confirm ? (
         <ConfirmDialog
           title={m.aliases_delete_title({ alias: confirm.alias })}
@@ -152,8 +90,7 @@ export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | nul
             onNotice(null);
             try {
               await api(aliasPath(confirm.alias), { method: "DELETE" });
-              if (editing === confirm.alias) reset();
-              await refresh();
+              setAliases((current) => current?.filter((row) => row.alias !== confirm.alias) ?? null);
               onNotice(m.aliases_deleted());
             } catch (err) {
               setError(isApiError(err) ? err.message : m.error_delete());
@@ -165,5 +102,43 @@ export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | nul
         />
       ) : null}
     </section>
+  );
+}
+
+function AliasEditor({ row, onSaved, onCancel }: {
+  row?: ModelAlias;
+  onSaved: (alias: ModelAlias) => void;
+  onCancel: () => void;
+}) {
+  const [alias, setAlias] = useState(row?.alias ?? "");
+  const [target, setTarget] = useState(row?.target ?? "");
+  return (
+    <EditDialog
+      title={row ? m.aliases_edit() : m.aliases_add()}
+      target={row?.alias}
+      description={m.aliases_hint()}
+      submitLabel={row ? m.action_save() : m.aliases_add()}
+      disabled={!alias.trim() || !target.trim()}
+      errorLabel={m.error_save}
+      onCancel={onCancel}
+      onSave={async () => {
+        const result = await api<{ alias: ModelAlias }>(aliasPath(alias.trim()), {
+          method: "PUT",
+          body: JSON.stringify({ target: target.trim() }),
+        });
+        onSaved(result.alias);
+      }}
+    >
+      {row ? null : (
+        <label>
+          {m.aliases_alias()}
+          <input value={alias} onChange={(event) => setAlias(event.target.value)} placeholder={m.aliases_alias_placeholder()} autoComplete="off" required />
+        </label>
+      )}
+      <label>
+        {m.aliases_target()}
+        <input value={target} onChange={(event) => setTarget(event.target.value)} placeholder={m.aliases_target_placeholder()} autoComplete="off" required />
+      </label>
+    </EditDialog>
   );
 }

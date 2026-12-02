@@ -15,6 +15,7 @@ import {
   type UserUsageRequest,
 } from "./api";
 import { ConfirmDialog } from "./dialog";
+import { EditDialog, keepEditorOnPop, Modal } from "./edit-dialog";
 import { formatCount, formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
 import { m } from "./paraglide/messages.js";
@@ -295,7 +296,9 @@ function PortalHome({
   const [page, setPage] = useState<PortalPage>(pageFromLocation);
 
   useEffect(() => {
-    const sync = () => setPage(pageFromLocation());
+    const sync = () => {
+      if (!keepEditorOnPop()) setPage(pageFromLocation());
+    };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, []);
@@ -398,6 +401,7 @@ function BalanceChip({ balance }: { balance: string }) {
 function AccountPage({ user, onUser }: { user: GatewayUser; onUser: (user: GatewayUser) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -423,8 +427,14 @@ function AccountPage({ user, onUser }: { user: GatewayUser; onUser: (user: Gatew
         <span className="portal-balance-unit">USD</span>
       </p>
       <p className="meta">{user.email} · {user.name}</p>
+      <div className="row-actions">
+        <button type="button" onClick={() => {
+          setNotice(null);
+          setChangingPassword(true);
+        }}>{m.portal_change_password()}</button>
+      </div>
       <PaymentPanel onUser={onUser} />
-      <PasswordPanel onError={setError} onNotice={setNotice} />
+      {changingPassword ? <PasswordPanel user={user.email} onCancel={() => setChangingPassword(false)} onSaved={() => setNotice(m.portal_changed())} /> : null}
     </section>
   );
 }
@@ -752,26 +762,22 @@ function RequestCards({ rows }: { rows: UserUsageRequest[] }) {
 }
 
 function KeysPanel() {
-  const [name, setName] = useState("");
   const [channels, setChannels] = useState<PortalChannel[] | null>(null);
   const [channelId, setChannelId] = useState("");
   const [keys, setKeys] = useState<ClientApiKey[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [secret, setSecret] = useState<{ name: string; secret: string } | null>(null);
-  const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [receipt, setReceipt] = useState<{ name: string; secret: string; channel?: PortalChannel } | null>(null);
   const [confirm, setConfirm] = useState<ClientApiKey | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [channelError, setChannelError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const selected = channels?.find((channel) => channel.id === channelId) ?? null;
 
-  async function refresh() {
-    const result = await api<{ apiKeys: ClientApiKey[] }>("/api/portal/keys");
-    setKeys(result.apiKeys);
-  }
-
   useEffect(() => {
-    refresh().catch((err) => setError(isApiError(err) ? err.message : m.error_load_keys()));
+    api<{ apiKeys: ClientApiKey[] }>("/api/portal/keys")
+      .then((result) => setKeys(result.apiKeys))
+      .catch((err) => setError(isApiError(err) ? err.message : m.error_load_keys()));
     api<{ channels: PortalChannel[] }>("/api/portal/channels")
       .then((result) => {
         setChannels(result.channels);
@@ -779,106 +785,20 @@ function KeysPanel() {
           result.channels.some((channel) => channel.id === current) ? current : result.channels[0]?.id ?? "",
         );
       })
-      .catch((err) => setError(isApiError(err) ? err.message : m.error_load_channels()));
+      .catch((err) => setChannelError(isApiError(err) ? err.message : m.error_load_channels()));
   }, []);
-
-  useEffect(() => {
-    if (copyStatus !== "copied") return;
-    const timer = window.setTimeout(() => setCopyStatus(null), 2000);
-    return () => window.clearTimeout(timer);
-  }, [copyStatus]);
 
   return (
     <section className="stack portal-keys">
       {notice ? <p className="banner ok" role="status">{notice}</p> : null}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
-      <form
-        className="panel form"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError(null);
+      <div className="row-actions">
+        <button type="button" className="primary" disabled={!keys || !channels?.length} onClick={() => {
           setNotice(null);
-          try {
-            const result = await api<{ apiKey: ClientApiKey; secret: string }>("/api/portal/keys", {
-              method: "POST",
-              body: JSON.stringify({ name, channelId }),
-            });
-            setName("");
-            setCopyStatus(null);
-            setSecret({ name: result.apiKey.name, secret: result.secret });
-            await refresh();
-            setNotice(m.portal_copy_once());
-          } catch (err) {
-            setError(isApiError(err) ? err.message : m.error_create());
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <label>
-          {m.label_key_name()}
-          <input value={name} onChange={(event) => setName(event.target.value)} required />
-        </label>
-        <fieldset className="portal-channels">
-          <legend>{m.label_channel()}</legend>
-          {channels === null ? <p className="meta">{m.busy_loading()}</p> : null}
-          {channels && channels.length === 0 ? <p className="meta">{m.portal_channel_empty()}</p> : null}
-          <div className="channel-cards">
-            {channels?.map((channel) => (
-              <label key={channel.id} className="channel-card">
-                <input
-                  type="radio"
-                  name="portal-channel"
-                  value={channel.id}
-                  checked={channelId === channel.id}
-                  aria-checked={channelId === channel.id}
-                  onChange={() => setChannelId(channel.id)}
-                  required
-                />
-                <span className="channel-card-name">{channel.name}</span>
-                <span className="badge">{channel.ratio}x</span>
-                <span className="meta">
-                  {m.count_channel_models({ count: channel.models.length })}
-                </span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
-        {selected ? <ChannelModels key={`models-${selected.id}`} channel={selected} /> : null}
-        {selected ? (
-          <CallExample key={`example-${selected.id}`} channel={selected} token={secret?.secret ?? "YOUR_API_KEY"} />
-        ) : null}
-        <button className="primary" type="submit" disabled={busy || !name.trim() || !channelId}>
-          {busy ? m.busy_creating() : m.action_create_key()}
-        </button>
-      </form>
-      {secret ? (
-        <div className="banner ok secret-row">
-          <div>
-            <ParaglideMessage
-              message={m.portal_copy_secret}
-              inputs={{ name: secret.name, secret: secret.secret }}
-              markup={{ code: ({ children }) => <code>{children}</code> }}
-            />
-            {copyStatus ? (
-              <p className="meta" role="status">{copyStatus === "copied" ? m.portal_copied() : m.error_copy()}</p>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard.writeText(secret.secret).then(
-                () => setCopyStatus("copied"),
-                () => setCopyStatus("failed"),
-              );
-            }}
-          >
-            {copyStatus === "copied" ? m.action_copied() : m.action_copy()}
-          </button>
-        </div>
-      ) : null}
-      {keys === null ? <p className="meta">{m.portal_keys_loading()}</p> : null}
+          setCreating(true);
+        }}>{m.action_create_key()}</button>
+      </div>
+      {keys === null && !error ? <p className="meta">{m.portal_keys_loading()}</p> : null}
       {keys && keys.length === 0 ? <p className="meta">{m.portal_keys_empty()}</p> : null}
       {keys?.map((key) => {
         const channel = channels?.find((item) => item.id === key.channelId);
@@ -905,6 +825,30 @@ function KeysPanel() {
           </article>
         );
       })}
+      <section className="panel">
+        <h2>{m.edit_portal_channels()}</h2>
+        {channelError ? <p className="banner error" role="alert">{channelError}</p> : null}
+        {channels === null && !channelError ? <p className="meta">{m.busy_loading()}</p> : null}
+        {channels?.length === 0 ? <p className="meta">{m.portal_channel_empty()}</p> : null}
+        {channels?.length ? (
+          <label className="connection-picker">
+            {m.label_channel()}
+            <select value={channelId} onChange={(event) => setChannelId(event.target.value)}>
+              {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name} · {channel.ratio}x</option>)}
+            </select>
+          </label>
+        ) : null}
+        {selected ? <ChannelModels key={`models-${selected.id}`} channel={selected} /> : null}
+        {selected ? <CallExample key={`example-${selected.id}`} channel={selected} token="YOUR_API_KEY" /> : null}
+      </section>
+      {creating && channels ? (
+        <CreateKey channels={channels} defaultChannelId={channelId} onCancel={() => setCreating(false)} onSaved={(key, secret) => {
+          setKeys((current) => [key, ...(current ?? [])]);
+          setReceipt({ name: key.name, secret, channel: channels.find((channel) => channel.id === key.channelId) });
+          setNotice(m.edit_portal_key_created());
+        }} />
+      ) : null}
+      {receipt && !creating ? <KeyReceipt {...receipt} onClose={() => setReceipt(null)} /> : null}
       {confirm ? (
         <ConfirmDialog
           title={m.keys_revoke_title({ name: confirm.name })}
@@ -917,13 +861,10 @@ function KeysPanel() {
           onConfirm={async () => {
             setConfirmBusy(true);
             setError(null);
+            setNotice(null);
             try {
               await api(`/api/portal/keys/${confirm.id}`, { method: "DELETE" });
-              if (secret?.name === confirm.name) {
-                setSecret(null);
-                setCopyStatus(null);
-              }
-              await refresh();
+              setKeys((current) => current?.filter((key) => key.id !== confirm.id) ?? null);
               setNotice(m.portal_revoked());
             } catch (err) {
               setError(isApiError(err) ? err.message : m.error_revoke());
@@ -935,6 +876,57 @@ function KeysPanel() {
         />
       ) : null}
     </section>
+  );
+}
+
+function CreateKey({ channels, defaultChannelId, onSaved, onCancel }: {
+  channels: PortalChannel[];
+  defaultChannelId: string;
+  onSaved: (key: ClientApiKey, secret: string) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [channelId, setChannelId] = useState(defaultChannelId);
+  return (
+    <EditDialog
+      title={m.action_create_key()}
+      submitLabel={m.action_create_key()}
+      disabled={!name.trim() || !channelId}
+      errorLabel={m.error_create}
+      onCancel={onCancel}
+      onSave={async () => {
+        const result = await api<{ apiKey: ClientApiKey; secret: string }>("/api/portal/keys", {
+          method: "POST", body: JSON.stringify({ name, channelId }),
+        });
+        onSaved(result.apiKey, result.secret);
+      }}
+    >
+      <label>{m.label_key_name()}<input value={name} onChange={(event) => setName(event.target.value)} required /></label>
+      <label>
+        {m.label_channel()}
+        <select value={channelId} onChange={(event) => setChannelId(event.target.value)} required>
+          {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name} · {channel.ratio}x</option>)}
+        </select>
+      </label>
+    </EditDialog>
+  );
+}
+
+function KeyReceipt({ name, secret, channel, onClose }: { name: string; secret: string; channel?: PortalChannel; onClose: () => void }) {
+  const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
+  return (
+    <Modal title={m.edit_portal_key_created()} onCancel={onClose}>
+      <p>{m.portal_copy_once()}</p>
+      <ParaglideMessage message={m.portal_copy_secret} inputs={{ name, secret }} markup={{ code: ({ children }) => <code>{children}</code> }} />
+      {copyStatus ? <p className="meta" role="status">{copyStatus === "copied" ? m.portal_copied() : m.error_copy()}</p> : null}
+      <div className="row-actions">
+        <button type="button" className="primary" onClick={() => {
+          void navigator.clipboard.writeText(secret).then(() => setCopyStatus("copied"), () => setCopyStatus("failed"));
+        }}>{copyStatus === "copied" ? m.action_copied() : m.action_copy()}</button>
+        <button type="button" onClick={onClose}>{m.action_close()}</button>
+      </div>
+      {channel ? <CallExample channel={channel} token={secret} /> : null}
+    </Modal>
   );
 }
 
@@ -1034,43 +1026,21 @@ function CallExample({ channel, token }: { channel: PortalChannel; token: string
   );
 }
 
-function PasswordPanel({
-  onError,
-  onNotice,
-}: {
-  onError: (value: string | null) => void;
-  onNotice: (value: string | null) => void;
-}) {
+function PasswordPanel({ user, onCancel, onSaved }: { user: string; onCancel: () => void; onSaved: () => void }) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-
   return (
-    <form
-      className="panel form"
-      onSubmit={async (event) => {
-        event.preventDefault();
-        setBusy(true);
-        onError(null);
-        onNotice(null);
-        try {
-          await api("/api/portal/password", {
-            method: "POST",
-            body: JSON.stringify({ currentPassword, newPassword }),
-          });
-          setCurrentPassword("");
-          setNewPassword("");
-          onNotice(m.portal_changed());
-        } catch (err) {
-          onError(isApiError(err) ? err.message : m.error_password());
-        } finally {
-          setBusy(false);
-        }
+    <EditDialog
+      title={m.portal_change_password()}
+      target={user}
+      submitLabel={m.portal_change_password()}
+      errorLabel={m.error_password}
+      onCancel={onCancel}
+      onSave={async () => {
+        await api("/api/portal/password", { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) });
+        onSaved();
       }}
     >
-      <div className="panel-header">
-        <h2>{m.portal_change_password()}</h2>
-      </div>
       <label>
         {m.label_current_password()}
         <input
@@ -1092,10 +1062,7 @@ function PasswordPanel({
           required
         />
       </label>
-      <button className="primary" type="submit" disabled={busy || newPassword.length < 8}>
-        {busy ? m.busy_saving() : m.portal_change_password()}
-      </button>
-    </form>
+    </EditDialog>
   );
 }
 

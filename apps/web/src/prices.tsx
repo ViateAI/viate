@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, isApiError } from "./api";
 import { ConfirmDialog } from "./dialog";
+import { EditDialog } from "./edit-dialog";
 import { m } from "./paraglide/messages.js";
 
 type PriceOverride = {
@@ -39,145 +40,62 @@ type CatalogTier = {
 
 export function PricesPage({ onNotice }: { onNotice: (value: string | null) => void }) {
   const [view, setView] = useState<PriceView | null>(null);
-  const [modelId, setModelId] = useState("");
-  const [mode, setMode] = useState<"tokens" | "request">("request");
-  const [inputUsd, setInputUsd] = useState("");
-  const [outputUsd, setOutputUsd] = useState("");
-  const [usdPerRequest, setUsdPerRequest] = useState("");
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const catalogRefresh = useRef<() => Promise<void>>(async () => {});
+  const catalogRefresh = useRef<() => void>(() => {});
+  const needsPostWriteRead = useRef(false);
+  const [refreshState, setRefreshState] = useState<"reading" | "failed" | null>(null);
+  const stale = refreshState !== null;
   const [confirm, setConfirm] = useState<PriceOverride | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const [editingModelId, setEditingModelId] = useState<string | null>(null);
-  const formRef = useRef<HTMLFormElement>(null);
-  const priceRef = useRef<HTMLInputElement>(null);
-  const [focusTick, setFocusTick] = useState(0);
+  const [editor, setEditor] = useState<{ row?: PriceOverride } | null>(null);
+  const manualPricesHeading = useRef<HTMLHeadingElement>(null);
+  const restoreResultFocus = useRef(false);
 
-  useEffect(() => {
-    if (focusTick === 0) return;
-    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    priceRef.current?.focus();
-  }, [focusTick, mode]);
+  useLayoutEffect(() => {
+    if (!restoreResultFocus.current || editor || confirm) return;
+    restoreResultFocus.current = false;
+    // Saving locks the trigger; retry removes its own button. Focus the stable results heading.
+    manualPricesHeading.current?.focus();
+  }, [editor, confirm, refreshState]);
 
-  function beginEdit(row: PriceOverride) {
-    setEditingModelId(row.modelId);
-    setModelId(row.modelId);
-    setMode(row.mode);
-    setUsdPerRequest(row.mode === "request" ? row.usdPerRequest ?? "" : "");
-    setInputUsd(row.mode === "tokens" ? row.inputUsdPerMillion : "");
-    setOutputUsd(row.mode === "tokens" ? row.outputUsdPerMillion : "");
-    setFocusTick((tick) => tick + 1);
-  }
-
-  function cancelEdit() {
-    setEditingModelId(null);
-    setModelId("");
-    setMode("request");
-    setInputUsd("");
-    setOutputUsd("");
-    setUsdPerRequest("");
+  function readAfterWrite() {
+    restoreResultFocus.current = true;
+    needsPostWriteRead.current = true;
+    catalogRefresh.current();
   }
 
   return (
     <section className="stack">
-      <form
-        ref={formRef}
-        className="panel form"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError(null);
+      <div className="resource-section-heading">
+        <h2 className="prices-result-heading" tabIndex={-1} ref={manualPricesHeading}>{m.prices_title()}</h2>
+        <button className="primary" type="button" disabled={stale} onClick={() => {
           onNotice(null);
-          try {
-            await api("/api/admin/model-prices", {
-              method: "PUT",
-              body: JSON.stringify({
-                modelId,
-                inputUsdPerMillion: mode === "tokens" ? inputUsd.trim() : "0",
-                outputUsdPerMillion: mode === "tokens" ? outputUsd.trim() : "0",
-                usdPerRequest: mode === "request" ? usdPerRequest.trim() : "",
-              }),
-            });
-            setEditingModelId(null);
-            setModelId("");
-            setInputUsd("");
-            setOutputUsd("");
-            setUsdPerRequest("");
-            await catalogRefresh.current();
-            onNotice(m.prices_saved());
-          } catch (err) {
-            setError(isApiError(err) ? err.message : m.error_save());
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <div className="panel-header">
-          <h2>{m.prices_title()}</h2>
-          <p>{m.prices_hint()}</p>
+          setEditor({});
+        }}>{m.edit_price_add()}</button>
+      </div>
+      {refreshState === "failed" ? (
+        <div className="banner warn edit-refresh">
+          <p role="status">{m.edit_saved_refresh_failed()}</p>
+          <button type="button" onClick={readAfterWrite}>{m.edit_refresh()}</button>
         </div>
-        <label>
-          {m.label_billing()}
-          <select value={mode} onChange={(event) => setMode(event.target.value === "request" ? "request" : "tokens")}>
-            <option value="request">{m.billing_request()}</option>
-            <option value="tokens">{m.billing_tokens()}</option>
-          </select>
-        </label>
-        <label>
-          {m.label_model()}
-          <input list="unpriced-models" value={modelId} onChange={(event) => setModelId(event.target.value)} required />
-          <datalist id="unpriced-models">
-            {view?.unpriced.map((id) => (
-              <option key={id} value={id} />
-            ))}
-          </datalist>
-        </label>
-        {mode === "request" ? (
-          <label>
-            {m.label_usd_per_request()}
-            <input ref={priceRef} inputMode="decimal" value={usdPerRequest} onChange={(event) => setUsdPerRequest(event.target.value)} required />
-          </label>
-        ) : (
-          <>
-        <label>
-          {m.label_input_usd()}
-          <input ref={priceRef} inputMode="decimal" value={inputUsd} onChange={(event) => setInputUsd(event.target.value)} required />
-        </label>
-        <label>
-          {m.label_output_usd()}
-          <input inputMode="decimal" value={outputUsd} onChange={(event) => setOutputUsd(event.target.value)} required />
-        </label>
-          </>
-        )}
-        <div className="row-actions">
-          <button className="primary" type="submit" disabled={busy}>
-            {busy ? m.busy_saving() : m.action_save_price()}
-          </button>
-          {editingModelId !== null ? (
-            <button className="ghost" type="button" disabled={busy} onClick={cancelEdit}>
-              {m.action_cancel()}
-            </button>
-          ) : null}
-        </div>
-      </form>
+      ) : null}
       {error ? (
         <p className="banner error" role="alert">
           {error}
         </p>
       ) : null}
-      {view === null ? <p className="empty">{m.prices_loading()}</p> : null}
-      {view && view.unpriced.length > 0 ? (
+      {view === null && !error && refreshState !== "failed" ? <p className="empty">{m.prices_loading()}</p> : null}
+      {!stale && view && view.unpriced.length > 0 ? (
         <p className="meta">{m.prices_unpriced({ ids: view.unpriced.join(", ") })}</p>
       ) : null}
-      {view && view.overrides.length === 0 ? (
+      {!stale && view && view.overrides.length === 0 ? (
         <div className="empty">
           <strong>{m.prices_empty_title()}</strong>
           {m.prices_empty_body()}
         </div>
       ) : null}
       {view?.overrides.map((row) => (
-        <article className={editingModelId === row.modelId ? "resource is-editing" : "resource"} key={row.modelId}>
+        <article className="resource" key={row.modelId}>
           <div className="resource-main">
             <div className="resource-title-row">
               <h2>{row.modelId}</h2>
@@ -189,15 +107,26 @@ export function PricesPage({ onNotice }: { onNotice: (value: string | null) => v
             </div>
           </div>
           <div className="row-actions">
-            <button type="button" onClick={() => beginEdit(row)}>
+            <button type="button" disabled={stale} onClick={() => { onNotice(null); setEditor({ row }); }}>
               {m.action_edit()}
             </button>
-            <button className="danger" type="button" onClick={() => setConfirm(row)}>
+            <button className="danger" type="button" disabled={stale} onClick={() => setConfirm(row)}>
               {m.action_remove()}
             </button>
           </div>
         </article>
       ))}
+      {editor ? (
+        <PriceEditor
+          row={editor.row}
+          unpriced={view?.unpriced ?? []}
+          onCancel={() => setEditor(null)}
+          onSaved={() => {
+            onNotice(m.prices_saved());
+            readAfterWrite();
+          }}
+        />
+      ) : null}
       {confirm ? (
         <ConfirmDialog
           title={m.prices_remove_title({ model: confirm.modelId })}
@@ -210,13 +139,11 @@ export function PricesPage({ onNotice }: { onNotice: (value: string | null) => v
           onConfirm={async () => {
             setConfirmBusy(true);
             setError(null);
+            onNotice(null);
             try {
               await api(`/api/admin/model-prices/${encodeURIComponent(confirm.modelId)}`, { method: "DELETE" });
-              if (editingModelId === confirm.modelId) {
-                cancelEdit();
-              }
-              await catalogRefresh.current();
               onNotice(m.prices_removed());
+              readAfterWrite();
             } catch (err) {
               setError(isApiError(err) ? err.message : m.error_remove());
             } finally {
@@ -228,13 +155,84 @@ export function PricesPage({ onNotice }: { onNotice: (value: string | null) => v
       ) : null}
       <CatalogPrices
         refreshRef={catalogRefresh}
+        onRead={() => {
+          if (needsPostWriteRead.current) setRefreshState("reading");
+        }}
         onLoaded={(next) => {
           setView(next);
           setError(null);
+          needsPostWriteRead.current = false;
+          setRefreshState(null);
         }}
-        onError={setError}
+        onError={(message) => {
+          if (needsPostWriteRead.current) setRefreshState("failed");
+          else setError(message);
+        }}
       />
     </section>
+  );
+}
+
+function PriceEditor({ row, unpriced, onCancel, onSaved }: {
+  row?: PriceOverride;
+  unpriced: string[];
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const [modelId, setModelId] = useState(row?.modelId ?? "");
+  const [mode, setMode] = useState<"tokens" | "request">(row?.mode ?? "request");
+  const [inputUsd, setInputUsd] = useState(row?.mode === "tokens" ? row.inputUsdPerMillion : "");
+  const [outputUsd, setOutputUsd] = useState(row?.mode === "tokens" ? row.outputUsdPerMillion : "");
+  const [usdPerRequest, setUsdPerRequest] = useState(row?.usdPerRequest ?? "");
+  return (
+    <EditDialog
+      title={row ? m.edit_price_edit() : m.edit_price_add()}
+      target={row?.modelId}
+      description={m.prices_hint()}
+      submitLabel={m.action_save_price()}
+      errorLabel={m.error_save}
+      onCancel={onCancel}
+      onSave={async () => {
+        await api("/api/admin/model-prices", {
+          method: "PUT",
+          body: JSON.stringify({
+            modelId,
+            inputUsdPerMillion: mode === "tokens" ? inputUsd.trim() : "0",
+            outputUsdPerMillion: mode === "tokens" ? outputUsd.trim() : "0",
+            usdPerRequest: mode === "request" ? usdPerRequest.trim() : "",
+          }),
+        });
+        onSaved();
+      }}
+    >
+      {row ? null : (
+        <label>
+          {m.label_model()}
+          <input list="unpriced-models" value={modelId} onChange={(event) => setModelId(event.target.value)} required />
+          <datalist id="unpriced-models">
+            {unpriced.map((id) => <option key={id} value={id} />)}
+          </datalist>
+        </label>
+      )}
+      <label>
+        {m.label_billing()}
+        <select value={mode} onChange={(event) => setMode(event.target.value === "request" ? "request" : "tokens")}>
+          <option value="request">{m.billing_request()}</option>
+          <option value="tokens">{m.billing_tokens()}</option>
+        </select>
+      </label>
+      {mode === "request" ? (
+        <label>
+          {m.label_usd_per_request()}
+          <input inputMode="decimal" value={usdPerRequest} onChange={(event) => setUsdPerRequest(event.target.value)} required />
+        </label>
+      ) : (
+        <>
+          <label>{m.label_input_usd()}<input inputMode="decimal" value={inputUsd} onChange={(event) => setInputUsd(event.target.value)} required /></label>
+          <label>{m.label_output_usd()}<input inputMode="decimal" value={outputUsd} onChange={(event) => setOutputUsd(event.target.value)} required /></label>
+        </>
+      )}
+    </EditDialog>
   );
 }
 
@@ -242,10 +240,12 @@ const CATALOG_PAGE_SIZE = 50;
 
 function CatalogPrices({
   refreshRef,
+  onRead,
   onLoaded,
   onError,
 }: {
-  refreshRef: { current: () => Promise<void> };
+  refreshRef: { current: () => void };
+  onRead: () => void;
   onLoaded: (view: PriceView) => void;
   onError: (message: string) => void;
 }) {
@@ -260,25 +260,20 @@ function CatalogPrices({
   } | null>(null);
   const appliedRef = useRef(applied);
   const requestSeq = useRef(0);
-  const onLoadedRef = useRef(onLoaded);
-  const onErrorRef = useRef(onError);
   appliedRef.current = applied;
-  onLoadedRef.current = onLoaded;
-  onErrorRef.current = onError;
 
   async function refresh() {
     const current = appliedRef.current;
-    const seq = ++requestSeq.current;
+    const request = ++requestSeq.current;
     const params = new URLSearchParams({
       q: current.q,
       offset: String(current.offset),
       limit: String(CATALOG_PAGE_SIZE),
     });
+    onRead();
     try {
       const result = await api<PriceView>(`/api/admin/model-prices?${params}`);
-      if (seq !== requestSeq.current) {
-        return;
-      }
+      if (request !== requestSeq.current) return;
       setPage({
         q: current.q,
         rows: result.prices,
@@ -286,15 +281,13 @@ function CatalogPrices({
         offset: result.pricesOffset,
         limit: result.pricesLimit,
       });
-      onLoadedRef.current(result);
+      onLoaded(result);
     } catch (err) {
-      if (seq !== requestSeq.current) {
-        return;
-      }
-      throw err;
+      if (request !== requestSeq.current) return;
+      onError(isApiError(err) ? err.message : m.error_load_prices());
     }
   }
-  refreshRef.current = refresh;
+  refreshRef.current = () => void refresh();
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
@@ -305,9 +298,7 @@ function CatalogPrices({
   }, [filter]);
 
   useEffect(() => {
-    void refreshRef.current().catch((err) => {
-      onErrorRef.current(isApiError(err) ? err.message : m.error_load_prices());
-    });
+    refreshRef.current();
   }, [applied]);
 
   if (!page) {

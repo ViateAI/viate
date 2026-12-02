@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, isApiError, type AdminPlugin, type AdminPublishedModel, type ChannelRule, type ChannelView } from "./api";
 import { ConfirmDialog } from "./dialog";
+import { EditDialog } from "./edit-dialog";
 import { m } from "./paraglide/messages.js";
 
 type CatalogModel = {
@@ -13,68 +14,110 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
   const [catalog, setCatalog] = useState<CatalogModel[] | null>(null);
   const [providers, setProviders] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [ratio, setRatio] = useState("1");
-  const [coverage, setCoverage] = useState<"all" | "models">("all");
-  const [providerId, setProviderId] = useState("");
-  const [modelIds, setModelIds] = useState<string[]>([]);
-  const [filter, setFilter] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [editor, setEditor] = useState<{ channel?: ChannelView } | null>(null);
   const [confirm, setConfirm] = useState<ChannelView | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const formRef = useRef<HTMLFormElement>(null);
-  const nameRef = useRef<HTMLInputElement>(null);
-  const [focusTick, setFocusTick] = useState(0);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
-  async function refresh() {
-    const [channelResult, publishedResult, pluginResult] = await Promise.all([
-      api<{ channels: ChannelView[] }>("/api/admin/channels"),
+  useEffect(() => {
+    api<{ channels: ChannelView[] }>("/api/admin/channels")
+      .then((result) => setChannels(result.channels))
+      .catch((err) => setError(isApiError(err) ? err.message : m.error_load_channels()));
+    Promise.all([
       api<{ models: AdminPublishedModel[] }>("/api/admin/published-models"),
       api<{ plugins: AdminPlugin[] }>("/api/admin/plugins"),
-    ]);
-    const models = channelCatalog(publishedResult.models);
-    setChannels(channelResult.channels);
-    setCatalog(models);
-    setProviders(providerChoices(pluginResult.plugins, models));
-  }
-
-  useEffect(() => {
-    refresh().catch((err) => setError(isApiError(err) ? err.message : m.error_load_channels()));
+    ]).then(([published, plugins]) => {
+      const models = channelCatalog(published.models);
+      setCatalog(models);
+      setProviders(providerChoices(plugins.plugins, models));
+    }).catch((err) => setCatalogError(isApiError(err) ? err.message : m.error_load_models()));
   }, []);
 
-  useEffect(() => {
-    if (focusTick === 0) return;
-    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    nameRef.current?.focus();
-  }, [focusTick]);
-
-  function load(channel: ChannelView) {
-    setEditing(channel.id);
-    setName(channel.name);
-    setRatio(channel.ratio);
-    setFilter("");
-    setProviderId("");
-    if (channel.rule.kind === "all") {
-      setCoverage("all");
-      setModelIds([]);
-    } else {
-      setCoverage("models");
-      setModelIds(channel.rule.modelIds);
-    }
-    setError(null);
-    setFocusTick((tick) => tick + 1);
+  function openEditor(channel?: ChannelView) {
+    onNotice(null);
+    setEditor({ channel });
   }
 
-  function reset() {
-    setEditing(null);
-    setName("");
-    setRatio("1");
-    setCoverage("all");
-    setProviderId("");
-    setModelIds([]);
-    setFilter("");
-  }
+  return (
+    <section className="stack">
+      <div className="row-actions">
+        <button className="primary" type="button" disabled={!channels} onClick={() => openEditor()}>{m.action_create_channel()}</button>
+      </div>
+      {error ? <p className="banner error" role="alert">{error}</p> : null}
+      {channels === null && !error ? <p className="meta">{m.channels_loading()}</p> : null}
+      {channels && channels.length === 0 ? <p className="meta">{m.channels_empty()}</p> : null}
+      {channels?.map((channel) => (
+        <article className="resource" key={channel.id}>
+          <div className="resource-main">
+            <div className="resource-title-row">
+              <h2>{channel.name}</h2>
+              <span className="badge">{channel.ratio}x</span>
+            </div>
+            <div className="meta">{describeRule(channel.rule)}</div>
+          </div>
+          <div className="row-actions">
+            <button type="button" onClick={() => openEditor(channel)}>{m.action_edit()}</button>
+            <button className="danger" type="button" onClick={() => setConfirm(channel)}>{m.action_delete()}</button>
+          </div>
+        </article>
+      ))}
+      {editor ? (
+        <ChannelEditor
+          channel={editor.channel}
+          catalog={catalog}
+          catalogError={catalogError}
+          providers={providers}
+          onCancel={() => setEditor(null)}
+          onSaved={(channel) => {
+            setChannels((current) => editor.channel
+              ? (current ?? []).map((row) => row.id === channel.id ? channel : row)
+              : [...(current ?? []), channel]);
+            onNotice(editor.channel ? m.channels_saved() : m.channels_created());
+          }}
+        />
+      ) : null}
+      {confirm ? (
+        <ConfirmDialog
+          title={m.channels_delete_title({ name: confirm.name })}
+          body={m.channels_delete_body()}
+          confirmLabel={m.action_delete()}
+          busy={confirmBusy}
+          onCancel={() => setConfirm(null)}
+          onConfirm={async () => {
+            setConfirmBusy(true);
+            setError(null);
+            onNotice(null);
+            try {
+              await api(`/api/admin/channels/${confirm.id}`, { method: "DELETE" });
+              setChannels((current) => current?.filter((row) => row.id !== confirm.id) ?? null);
+              onNotice(m.channels_deleted());
+            } catch (err) {
+              setError(isApiError(err) ? err.message : m.error_delete());
+            } finally {
+              setConfirmBusy(false);
+              setConfirm(null);
+            }
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function ChannelEditor({ channel, catalog, catalogError, providers, onCancel, onSaved }: {
+  channel?: ChannelView;
+  catalog: CatalogModel[] | null;
+  catalogError: string | null;
+  providers: string[];
+  onCancel: () => void;
+  onSaved: (channel: ChannelView) => void;
+}) {
+  const [name, setName] = useState(channel?.name ?? "");
+  const [ratio, setRatio] = useState(channel?.ratio ?? "1");
+  const [coverage, setCoverage] = useState<"all" | "models">(channel?.rule.kind ?? "all");
+  const [providerId, setProviderId] = useState("");
+  const [modelIds, setModelIds] = useState(channel?.rule.kind === "models" ? channel.rule.modelIds : []);
+  const [filter, setFilter] = useState("");
 
   const needle = filter.trim().toLowerCase();
   const visible = (catalog ?? []).filter((model) => {
@@ -87,41 +130,25 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
   const rule: ChannelRule = coverage === "all" ? { kind: "all" } : { kind: "models", modelIds };
 
   return (
-    <section className="stack">
-      {error ? <p className="banner error" role="alert">{error}</p> : null}
-      <form
-        ref={formRef}
-        className="panel form"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError(null);
-          onNotice(null);
-          try {
-            const body = JSON.stringify({ name, ratio, rule });
-            if (editing) {
-              await api(`/api/admin/channels/${editing}`, { method: "PUT", body });
-              onNotice(m.channels_saved());
-            } else {
-              await api("/api/admin/channels", { method: "POST", body });
-              onNotice(m.channels_created());
-            }
-            reset();
-            await refresh();
-          } catch (err) {
-            setError(isApiError(err) ? err.message : m.error_save());
-          } finally {
-            setBusy(false);
-          }
+      <EditDialog
+        title={channel ? m.channels_edit() : m.channels_create()}
+        target={channel?.name}
+        description={m.channels_hint()}
+        submitLabel={channel ? m.action_save_channel() : m.action_create_channel()}
+        disabled={!name.trim() || (coverage === "models" && modelIds.length === 0)}
+        errorLabel={m.error_save}
+        onCancel={onCancel}
+        onSave={async () => {
+          const result = await api<{ channel: ChannelView }>(channel ? `/api/admin/channels/${channel.id}` : "/api/admin/channels", {
+            method: channel ? "PUT" : "POST",
+            body: JSON.stringify({ name, ratio, rule }),
+          });
+          onSaved(result.channel);
         }}
       >
-        <div className="panel-header">
-          <h2>{editing ? m.channels_edit() : m.channels_create()}</h2>
-          <p className="meta">{m.channels_hint()}</p>
-        </div>
         <label>
           {m.label_name()}
-          <input ref={nameRef} value={name} onChange={(event) => setName(event.target.value)} required />
+          <input value={name} onChange={(event) => setName(event.target.value)} required />
         </label>
         <label>
           {m.label_ratio()}
@@ -141,7 +168,7 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
           <>
             <label>
               {m.label_provider()}
-              <select value={providerId} onChange={(event) => setProviderId(event.target.value)}>
+              <select data-view-control value={providerId} onChange={(event) => setProviderId(event.target.value)}>
                 <option value="">{m.label_any_provider()}</option>
                 {providers.map((id) => (
                   <option key={id} value={id}>{id}</option>
@@ -151,12 +178,13 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
             <p className="meta">{m.channels_filter_keeps()}</p>
             <label>
               {m.label_filter()}
-              <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={m.channels_filter_placeholder()} />
+              <input data-view-control value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={m.channels_filter_placeholder()} />
             </label>
             <div className="row-actions">
               <button
                 className="ghost"
                 type="button"
+                data-draft-change
                 onClick={() => setModelIds((current) => uniqueIds([...current, ...visible.map((model) => model.id)]))}
               >
                 {m.action_select_shown()}
@@ -164,13 +192,15 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
               <button
                 className="ghost"
                 type="button"
+                data-draft-change
                 onClick={() => setModelIds((current) => current.filter((id) => !visible.some((model) => model.id === id)))}
               >
                 {m.action_clear_shown()}
               </button>
             </div>
             <div className="model-checklist" role="group" aria-label={m.channels_published_models()}>
-              {catalog === null ? <p className="meta">{m.channels_loading_models()}</p> : null}
+              {catalogError ? <p className="banner error" role="alert">{catalogError}</p> : null}
+              {catalog === null && !catalogError ? <p className="meta">{m.channels_loading_models()}</p> : null}
               {catalog && visible.length === 0 && missing.length === 0 ? (
                 <p className="meta">{m.channels_no_match()}</p>
               ) : null}
@@ -207,66 +237,7 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
             </div>
           </>
         ) : null}
-        <div className="row-actions">
-          <button className="primary" type="submit" disabled={busy || !name.trim() || (coverage === "models" && modelIds.length === 0)}>
-            {busy ? m.busy_saving() : editing ? m.action_save_channel() : m.action_create_channel()}
-          </button>
-          {editing ? (
-            <button className="ghost" type="button" disabled={busy} onClick={reset}>
-              {m.action_cancel()}
-            </button>
-          ) : null}
-        </div>
-      </form>
-      {channels === null ? <p className="meta">{m.channels_loading()}</p> : null}
-      {channels && channels.length === 0 ? <p className="meta">{m.channels_empty()}</p> : null}
-      {channels?.map((channel) => (
-        <article className={editing === channel.id ? "resource is-editing" : "resource"} key={channel.id}>
-          <div className="resource-main">
-            <div className="resource-title-row">
-              <h2>{channel.name}</h2>
-              <span className="badge">{channel.ratio}x</span>
-            </div>
-            <div className="meta">{describeRule(channel.rule)}</div>
-          </div>
-          <div className="row-actions">
-            <button type="button" onClick={() => load(channel)}>
-              {m.action_edit()}
-            </button>
-            <button className="danger" type="button" onClick={() => setConfirm(channel)}>
-              {m.action_delete()}
-            </button>
-          </div>
-        </article>
-      ))}
-      {confirm ? (
-        <ConfirmDialog
-          title={m.channels_delete_title({ name: confirm.name })}
-          body={m.channels_delete_body()}
-          confirmLabel={m.action_delete()}
-          busy={confirmBusy}
-          onCancel={() => {
-            if (!confirmBusy) setConfirm(null);
-          }}
-          onConfirm={async () => {
-            setConfirmBusy(true);
-            setError(null);
-            onNotice(null);
-            try {
-              await api(`/api/admin/channels/${confirm.id}`, { method: "DELETE" });
-              if (editing === confirm.id) reset();
-              await refresh();
-              onNotice(m.channels_deleted());
-            } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_delete());
-            } finally {
-              setConfirmBusy(false);
-              setConfirm(null);
-            }
-          }}
-        />
-      ) : null}
-    </section>
+      </EditDialog>
   );
 }
 

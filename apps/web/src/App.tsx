@@ -1,5 +1,5 @@
 import { ParaglideMessage } from "@inlang/paraglide-js-react";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   api,
   isApiError,
@@ -26,6 +26,7 @@ import { ChannelsPage } from "./channels";
 import { ModelAliasesPanel } from "./aliases";
 import { createConnectionListRefresh } from "./connection-list-refresh";
 import { ConfirmDialog, useDialogDismiss } from "./dialog";
+import { EditDialog, keepEditorOnPop, useRefreshAfterWrite } from "./edit-dialog";
 import { formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
 import { m } from "./paraglide/messages.js";
@@ -244,6 +245,7 @@ function Console({ onLogout }: { onLogout: () => void }) {
 
   useEffect(() => {
     function onPop() {
+      if (keepEditorOnPop()) return;
       setPage(pageFromPathname(window.location.pathname));
       setNotice(null);
       setMoreOpen(false);
@@ -490,9 +492,9 @@ function StatusBadge({
 function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void }) {
   const [plugins, setPlugins] = useState<AdminPlugin[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [source, setSource] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<AdminPlugin | null>(null);
+  const [editor, setEditor] = useState<{ plugin?: AdminPlugin } | null>(null);
 
   async function refresh() {
     const result = await api<{ plugins: AdminPlugin[] }>("/api/admin/plugins");
@@ -505,85 +507,17 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
 
   const pending = useMemo(() => plugins?.some((plugin) => plugin.restartRequired) ?? false, [plugins]);
 
-  async function updateAdvertisedEndpoints(
-    plugin: AdminPlugin,
-    type: "openai" | "openai-response" | "openai-image" | "openai-audio" | "openai-video",
-    enabled: boolean,
-  ) {
-    if (!plugin.id) {
-      return;
-    }
-    const current = plugin.advertisedEndpointTypes ?? [];
-    const next = (["openai", "openai-response", "openai-image", "openai-audio", "openai-video"] as const).filter((value) =>
-      value === type ? enabled : current.includes(value),
-    );
-    setBusy(true);
-    setError(null);
-    onNotice(null);
-    try {
-      const result = await api<{ plugins: AdminPlugin[] }>(
-        `/api/admin/providers/${encodeURIComponent(plugin.id)}/advertised-endpoints`,
-        {
-          method: "PUT",
-          body: JSON.stringify({ advertisedEndpointTypes: next }),
-        },
-      );
-      setPlugins(result.plugins);
-    } catch (err) {
-      setError(isApiError(err) ? err.message : m.error_update());
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <section className="stack">
-      {pending ? <p className="banner warn">{m.plugins_pending()}</p> : null}
-      <form
-        className="panel form"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError(null);
+      <div className="row-actions">
+        <button className="primary" type="button" disabled={busy || !plugins} onClick={() => {
           onNotice(null);
-          try {
-            const result = await api<{ plugins: AdminPlugin[]; log: OperationLog }>("/api/admin/plugins/install", {
-              method: "POST",
-              body: JSON.stringify({ source }),
-            });
-            setPlugins(result.plugins);
-            setSource("");
-            onNotice(result.log.status === "success" ? result.log.message : null);
-            if (result.log.status === "failure") {
-              setError(result.log.message);
-            }
-          } catch (err) {
-            setError(isApiError(err) ? err.message : m.error_install());
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <div className="panel-header">
-          <h2>{m.plugins_install_title()}</h2>
-          <p className="meta">{m.plugins_install_hint()}</p>
-        </div>
-        <label>
-          {m.label_plugin_source()}
-          <input
-            name="source"
-            value={source}
-            onChange={(event) => setSource(event.target.value)}
-            placeholder={m.plugins_source_placeholder()}
-            required
-          />
-        </label>
-        <button className="primary" type="submit" disabled={busy || !source.trim()}>
-          {busy ? m.busy_installing() : m.action_install()}
-        </button>
-      </form>
+          setEditor({});
+        }}>{m.action_install()}</button>
+      </div>
+      {pending ? <p className="banner warn">{m.plugins_pending()}</p> : null}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
-      {plugins === null ? <p className="empty">{m.plugins_loading()}</p> : null}
+      {plugins === null && !error ? <p className="empty">{m.plugins_loading()}</p> : null}
       {plugins && plugins.length === 0 ? (
         <div className="empty">
           <strong>{m.plugins_empty_title()}</strong>
@@ -606,26 +540,18 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
               {plugin.id ? <div><dt>{m.label_provider()}</dt><dd>{plugin.id}</dd></div> : null}
             </dl>
             {plugin.id ? (
-              <div className="protocol-toggles">
+              <div className="stack">
                 <p className="meta">{m.plugins_advertised()}</p>
-                {PUBLIC_ENDPOINT_TYPES.map((type) => (
-                  <label className="toggle" key={type}>
-                    <input
-                      type="checkbox"
-                      checked={plugin.advertisedEndpointTypes.includes(type)}
-                      disabled={busy}
-                      onChange={(event) => {
-                        void updateAdvertisedEndpoints(plugin, type, event.target.checked);
-                      }}
-                    />
-                    {endpointLabel(type)}
-                  </label>
-                ))}
+                <EndpointSummary types={plugin.advertisedEndpointTypes} />
               </div>
             ) : null}
             {plugin.error ? <div className="status error">{m.plugins_load_error({ error: plugin.error })}</div> : null}
           </div>
           <div className="row-actions">
+            {plugin.id ? <button type="button" disabled={busy} onClick={() => {
+              onNotice(null);
+              setEditor({ plugin });
+            }}>{m.edit_plugin_endpoints()}</button> : null}
             <button
               type="button"
               disabled={busy}
@@ -658,11 +584,32 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
           </div>
         </article>
       ))}
+      {editor ? editor.plugin ? (
+        <EndpointEditor
+          title={m.edit_plugin_endpoints()}
+          target={editor.plugin.name}
+          description={m.plugins_advertised()}
+          initial={editor.plugin.advertisedEndpointTypes}
+          onCancel={() => setEditor(null)}
+          onSave={async (advertisedEndpointTypes) => {
+            const result = await api<{ plugins: AdminPlugin[] }>(
+              `/api/admin/providers/${encodeURIComponent(editor.plugin!.id!)}/advertised-endpoints`,
+              { method: "PUT", body: JSON.stringify({ advertisedEndpointTypes }) },
+            );
+            setPlugins(result.plugins);
+            onNotice(m.edit_saved());
+          }}
+        />
+      ) : <InstallPlugin onCancel={() => setEditor(null)} onResult={(result) => {
+        setPlugins(result.plugins);
+        if (result.log.status === "success") onNotice(result.log.message);
+      }} /> : null}
       {confirm ? (
         <ConfirmDialog
           title={m.plugins_uninstall_title({ name: confirm.name })}
           body={m.plugins_uninstall_body()}
           confirmLabel={m.action_uninstall()}
+          busy={busy}
           onCancel={() => setConfirm(null)}
           onConfirm={async () => {
             setBusy(true);
@@ -690,6 +637,77 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
   );
 }
 
+function InstallPlugin({ onCancel, onResult }: {
+  onCancel: () => void;
+  onResult: (result: { plugins: AdminPlugin[]; log: OperationLog }) => void;
+}) {
+  const [source, setSource] = useState("");
+  return (
+    <EditDialog
+      title={m.plugins_install_title()}
+      description={m.plugins_install_hint()}
+      submitLabel={m.action_install()}
+      disabled={!source.trim()}
+      errorLabel={m.error_install}
+      onCancel={onCancel}
+      onSave={async () => {
+        const result = await api<{ plugins: AdminPlugin[]; log: OperationLog }>("/api/admin/plugins/install", {
+          method: "POST", body: JSON.stringify({ source }),
+        });
+        onResult(result);
+        // The installer can report failure in a successful HTTP response.
+        return result.log.status === "failure" ? result.log.message : undefined;
+      }}
+    >
+      <label>
+        {m.label_plugin_source()}
+        <input name="source" value={source} onChange={(event) => setSource(event.target.value)} placeholder={m.plugins_source_placeholder()} required />
+      </label>
+    </EditDialog>
+  );
+}
+
+function EndpointSummary({ types }: { types: PublicEndpointType[] }) {
+  return <span className="endpoint-choices">{types.length ? types.map((type) => (
+    <span className="badge neutral" key={type}>{endpointLabel(type)}</span>
+  )) : <span className="meta">{m.edit_endpoints_empty()}</span>}</span>;
+}
+
+function EndpointFields({ types, onChange }: { types: PublicEndpointType[]; onChange: (types: PublicEndpointType[]) => void }) {
+  return (
+    <fieldset className="endpoint-fieldset">
+      <legend>{m.label_endpoints()}</legend>
+      <div className="endpoint-choices">
+        {PUBLIC_ENDPOINT_TYPES.map((type) => (
+          <label key={type} className="endpoint-choice">
+            <input type="checkbox" checked={types.includes(type)} onChange={(event) => {
+              const checked = event.target.checked;
+              onChange(PUBLIC_ENDPOINT_TYPES.filter((id) => id === type ? checked : types.includes(id)));
+            }} />
+            {endpointLabel(type)}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function EndpointEditor({ title, target, description, initial, requireEndpoint, onCancel, onSave }: {
+  title: string;
+  target: string;
+  description?: string;
+  initial: PublicEndpointType[];
+  requireEndpoint?: boolean;
+  onCancel: () => void;
+  onSave: (types: PublicEndpointType[]) => Promise<void>;
+}) {
+  const [types, setTypes] = useState(initial);
+  return (
+    <EditDialog title={title} target={target} description={description} submitLabel={m.action_save()} disabled={requireEndpoint && !types.length} errorLabel={m.error_update} onCancel={onCancel} onSave={() => onSave(types)}>
+      <EndpointFields types={types} onChange={setTypes} />
+    </EditDialog>
+  );
+}
 
 function ApiKeysPage({ onNotice }: { onNotice: (value: string | null) => void }) {
   const [keys, setKeys] = useState<ClientApiKey[] | null>(null);
@@ -1642,24 +1660,29 @@ function ModelsPage({
 }) {
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [plugins, setPlugins] = useState<AdminPlugin[] | null>(null);
-  const [catalog, setCatalog] = useState<ConnectionModelCatalog | null>(null);
+  const [inventory, setCatalog] = useState<ConnectionModelCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [visibility, setVisibility] = useState<"all" | "enabled" | "disabled">("all");
   const [published, setPublished] = useState<AdminPublishedModel[] | null>(null);
-  const [customId, setCustomId] = useState("");
-  const [customName, setCustomName] = useState("");
-  const [customTypes, setCustomTypes] = useState<PublicEndpointType[]>([]);
+  const [editor, setEditor] = useState<{ connection: Connection; model?: ConnectionModel } | null>(null);
   const [saving, setSaving] = useState(false);
   const [pendingModelIds, setPendingModelIds] = useState<string[]>([]);
   const [reordering, setReordering] = useState(false);
   const [confirmModel, setConfirmModel] = useState<ConnectionModel | null>(null);
   const writeLock = useRef(false);
+  const publishedRead = useRef(0);
 
   const selected = connections?.find((connection) => connection.id === selectedConnectionId) ?? null;
+  const catalog = inventory?.connectionId === selected?.id ? inventory : null;
   const selectedPlugin = plugins?.find((plugin) => plugin.id === selected?.providerId) ?? null;
   const canSync = Boolean(selected && selected.hasCredentials && selectedPlugin?.capabilities.includes("listModels"));
+  const publishedRefresh = useRefreshAfterWrite(async () => {
+    const request = ++publishedRead.current;
+    const result = await api<{ models: AdminPublishedModel[] }>("/api/admin/published-models");
+    if (request === publishedRead.current) setPublished(result.models);
+  });
 
   useEffect(() => {
     let active = true;
@@ -1738,11 +1761,11 @@ function ModelsPage({
     return { total: models.length, enabled, disabled: models.length - enabled };
   }, [catalog]);
   const filtering = query.trim().length > 0 || visibility !== "all";
-  const inventoryLocked = saving || pendingModelIds.length > 0 || reordering;
+  const inventoryLocked = busy || saving || pendingModelIds.length > 0 || reordering;
 
   async function movePublishedProvider(model: AdminPublishedModel, index: number, delta: number): Promise<void> {
     const next = index + delta;
-    if (next < 0 || next >= model.providers.length || writeLock.current) {
+    if (next < 0 || next >= model.providers.length || writeLock.current || publishedRefresh.reading || publishedRefresh.stale) {
       return;
     }
     const providerIds = model.providers.map((provider) => provider.providerId);
@@ -1760,6 +1783,7 @@ function ModelsPage({
         { method: "PUT", body: JSON.stringify({ providerIds }) },
       );
       setPublished(result.models);
+      onNotice(m.edit_saved());
     } catch (err) {
       setError(isApiError(err) ? err.message : m.error_reorder());
     } finally {
@@ -1781,8 +1805,8 @@ function ModelsPage({
         { method: "PUT", body: JSON.stringify({ enabled }) },
       );
       setCatalog(result);
-      const publishedResult = await api<{ models: AdminPublishedModel[] }>("/api/admin/published-models");
-      setPublished(publishedResult.models);
+      onNotice(m.edit_saved());
+      await publishedRefresh.read();
     } catch (err) {
       setError(isApiError(err) ? err.message : m.error_update());
     } finally {
@@ -1791,78 +1815,11 @@ function ModelsPage({
     }
   }
 
-  async function refreshPublished(): Promise<void> {
-    const publishedResult = await api<{ models: AdminPublishedModel[] }>("/api/admin/published-models");
-    setPublished(publishedResult.models);
-  }
-
-  async function addCustomModel(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    if (!selected || writeLock.current) {
-      return;
-    }
-    const id = customId.trim();
-    if (!id) {
-      return;
-    }
-    writeLock.current = true;
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await api<ConnectionModelCatalog>(`/api/admin/connections/${selected.id}/models`, {
-        method: "POST",
-        body: JSON.stringify({
-          id,
-          ...(customName.trim() ? { name: customName.trim() } : {}),
-          endpointTypes: customTypes,
-        }),
-      });
-      setCatalog(result);
-      await refreshPublished();
-      setCustomId("");
-      setCustomName("");
-      setCustomTypes([]);
-      onNotice(m.models_add_failed_id({ id }));
-    } catch (err) {
-      setError(isApiError(err) ? err.message : m.error_add());
-    } finally {
-      writeLock.current = false;
-      setSaving(false);
-    }
-  }
-
   function endpointSelection(model: ConnectionModel): PublicEndpointType[] {
     if (model.endpointTypes && model.endpointTypes.length > 0) {
       return model.endpointTypes;
     }
     return selectedPlugin?.advertisedEndpointTypes ?? [];
-  }
-
-  async function setCustomEndpoints(model: ConnectionModel, type: PublicEndpointType, enabled: boolean): Promise<void> {
-    if (!selected || writeLock.current) {
-      return;
-    }
-    const current = endpointSelection(model);
-    const next = PUBLIC_ENDPOINT_TYPES.filter((id) => (id === type ? enabled : current.includes(id)));
-    if (next.length === 0) {
-      return;
-    }
-    writeLock.current = true;
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await api<ConnectionModelCatalog>(
-        `/api/admin/connections/${selected.id}/models/${encodeURIComponent(model.id)}/endpoints`,
-        { method: "PUT", body: JSON.stringify({ endpointTypes: next }) },
-      );
-      setCatalog(result);
-      await refreshPublished();
-    } catch (err) {
-      setError(isApiError(err) ? err.message : m.error_update());
-    } finally {
-      writeLock.current = false;
-      setSaving(false);
-    }
   }
 
   async function removeCustomModel(modelId: string): Promise<void> {
@@ -1878,8 +1835,8 @@ function ModelsPage({
         { method: "DELETE" },
       );
       setCatalog(result);
-      await refreshPublished();
       onNotice(m.models_removed({ id: modelId }));
+      await publishedRefresh.read();
     } catch (err) {
       setError(isApiError(err) ? err.message : m.error_remove());
     } finally {
@@ -1903,7 +1860,8 @@ function ModelsPage({
         body: JSON.stringify({ modelIds, enabled }),
       });
       setCatalog(result);
-      await refreshPublished();
+      onNotice(m.edit_saved());
+      await publishedRefresh.read();
     } catch (err) {
       setError(isApiError(err) ? err.message : m.error_update());
     } finally {
@@ -1922,7 +1880,7 @@ function ModelsPage({
           <select
             value={selectedConnectionId ?? ""}
             onChange={(event) => onSelectConnection(event.target.value)}
-            disabled={!connections?.length}
+            disabled={!connections?.length || inventoryLocked}
           >
             {connections?.map((connection) => (
               <option key={connection.id} value={connection.id}>
@@ -1937,12 +1895,13 @@ function ModelsPage({
         <button
           className="primary"
           type="button"
-          disabled={busy || !canSync}
+          disabled={inventoryLocked || !canSync}
           title={!selected ? m.models_need_connection() : !selected.hasCredentials ? m.models_credentials_before_sync() : !selectedPlugin?.capabilities.includes("listModels") ? m.models_no_list_title() : undefined}
           onClick={async () => {
-            if (!selectedConnectionId) {
+            if (!selectedConnectionId || writeLock.current) {
               return;
             }
+            writeLock.current = true;
             setBusy(true);
             setError(null);
             try {
@@ -1950,12 +1909,12 @@ function ModelsPage({
                 method: "POST",
               });
               setCatalog(result);
-              const publishedResult = await api<{ models: AdminPublishedModel[] }>("/api/admin/published-models");
-              setPublished(publishedResult.models);
               onNotice(m.count_models({ count: result.models.length }));
+              await publishedRefresh.read();
             } catch (err) {
               setError(isApiError(err) ? err.message : m.error_sync());
             } finally {
+              writeLock.current = false;
               setBusy(false);
             }
           }}
@@ -1963,6 +1922,7 @@ function ModelsPage({
           {busy ? m.busy_syncing() : m.action_sync()}
         </button>
       </div>
+      {publishedRefresh.warning}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {connections === null ? <p className="empty">{m.connections_loading()}</p> : null}
       {connections && connections.length === 0 ? (
@@ -2031,57 +1991,12 @@ function ModelsPage({
                   {m.action_disable_shown()}
                 </button>
               </div>
-              <form className="custom-model-form" onSubmit={(event) => void addCustomModel(event)}>
-                <label>
-                  {m.label_model_id()}
-                  <input
-                    value={customId}
-                    onChange={(event) => setCustomId(event.target.value)}
-                    placeholder={m.models_custom_placeholder()}
-                    autoComplete="off"
-                    disabled={!selected || !catalog || saving}
-                    required
-                  />
-                </label>
-                <label>
-                  {m.label_name()}
-                  <input
-                    value={customName}
-                    onChange={(event) => setCustomName(event.target.value)}
-                    placeholder={m.models_optional()}
-                    autoComplete="off"
-                    disabled={!selected || !catalog || saving}
-                  />
-                </label>
-                <fieldset className="endpoint-fieldset">
-                  <legend>{m.label_endpoints()}</legend>
-                  <div className="endpoint-choices">
-                    {PUBLIC_ENDPOINT_TYPES.map((type) => (
-                      <label key={type} className="endpoint-choice">
-                        <input
-                          type="checkbox"
-                          checked={customTypes.includes(type)}
-                          disabled={!selected || !catalog || saving}
-                          onChange={(event) => {
-                            const enabled = event.target.checked;
-                            setCustomTypes(
-                              PUBLIC_ENDPOINT_TYPES.filter((id) => (id === type ? enabled : customTypes.includes(id))),
-                            );
-                          }}
-                        />
-                        {endpointLabel(type)}
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-                <button
-                  className="primary"
-                  type="submit"
-                  disabled={!selected || !catalog || saving || !customId.trim() || customTypes.length === 0}
-                >
-                  {saving ? m.busy_saving() : m.action_add()}
-                </button>
-              </form>
+              <button type="button" disabled={!selected || !catalog || inventoryLocked} onClick={() => {
+                if (selected) {
+                  onNotice(null);
+                  setEditor({ connection: selected });
+                }
+              }}>{m.edit_custom_model()}</button>
             </div>
             <div className="model-scroll">
               {!catalog ? (
@@ -2120,45 +2035,30 @@ function ModelsPage({
                       <tr key={model.id} className={model.enabled ? "is-enabled" : undefined}>
                         <td>
                           <div className="model-line">
-                            <label className="model-check">
-                              <input
-                                type="checkbox"
-                                checked={model.enabled}
-                                disabled={inventoryLocked}
-                                aria-label={model.enabled ? m.models_disable({ name: model.name }) : m.models_enable({ name: model.name })}
-                                onChange={(event) => {
-                                  void setModelEnabled(model.id, event.target.checked);
-                                }}
-                              />
-                              <span className="model-name">
-                                <span className={model.name === model.id ? "model-id" : undefined}>{model.name}</span>
-                                {model.name !== model.id ? <code>{model.id}</code> : null}
-                              </span>
-                            </label>
+                            <span className="model-name">
+                              <span className={model.name === model.id ? "model-id" : undefined}>{model.name}</span>
+                              {model.name !== model.id ? <code>{model.id}</code> : null}
+                              <span className={`badge ${model.enabled ? "ok" : "neutral"}`}>{model.enabled ? m.edit_model_enabled() : m.status_disabled()}</span>
+                              {model.custom ? <span className="badge">{m.status_custom()}</span> : null}
+                            </span>
                             {model.custom ? (
-                              <span className="model-actions">
-                                <span className="endpoint-choices" role="group" aria-label={m.models_endpoints_for({ name: model.name })}>
-                                  {PUBLIC_ENDPOINT_TYPES.map((type) => {
-                                    const selectedTypes = endpointSelection(model);
-                                    const checked = selectedTypes.includes(type);
-                                    return (
-                                      <label key={type} className="endpoint-choice">
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          disabled={inventoryLocked || (checked && selectedTypes.length === 1)}
-                                          aria-label={m.models_endpoint_for({ endpoint: endpointLabel(type), name: model.name })}
-                                          onChange={(event) => {
-                                            void setCustomEndpoints(model, type, event.target.checked);
-                                          }}
-                                        />
-                                        {endpointLabel(type)}
-                                      </label>
-                                    );
-                                  })}
-                                </span>
+                              <span className="model-endpoint-summary">
+                                <EndpointSummary types={endpointSelection(model)} />
                                 {model.endpointTypes == null ? <span className="meta">{m.status_inherited()}</span> : null}
-                                <span className="badge">{m.status_custom()}</span>
+                              </span>
+                            ) : null}
+                            <span className="model-actions">
+                              <button type="button" disabled={inventoryLocked}
+                                aria-label={model.enabled ? m.models_disable({ name: model.name }) : m.models_enable({ name: model.name })}
+                                onClick={() => void setModelEnabled(model.id, !model.enabled)}
+                              >{model.enabled ? m.action_disable() : m.action_enable()}</button>
+                              {model.custom ? <>
+                                <button type="button" disabled={inventoryLocked} onClick={() => {
+                                  if (selected) {
+                                    onNotice(null);
+                                    setEditor({ connection: selected, model });
+                                  }
+                                }}>{m.edit_model()}</button>
                                 <button
                                   className="danger"
                                   type="button"
@@ -2167,8 +2067,8 @@ function ModelsPage({
                                 >
                                   {m.action_remove()}
                                 </button>
-                              </span>
-                            ) : null}
+                              </> : null}
+                            </span>
                           </div>
                         </td>
                       </tr>
@@ -2221,14 +2121,14 @@ function ModelsPage({
                           <div className="row-actions">
                             <button
                               type="button"
-                              disabled={inventoryLocked || index === 0}
+                              disabled={inventoryLocked || publishedRefresh.reading || publishedRefresh.stale || index === 0}
                               onClick={() => void movePublishedProvider(model, index, -1)}
                             >
                               {m.models_up()}
                             </button>
                             <button
                               type="button"
-                              disabled={inventoryLocked || index === model.providers.length - 1}
+                              disabled={inventoryLocked || publishedRefresh.reading || publishedRefresh.stale || index === model.providers.length - 1}
                               onClick={() => void movePublishedProvider(model, index, 1)}
                             >
                               {m.models_down()}
@@ -2244,6 +2144,28 @@ function ModelsPage({
           </section>
         </div>
       ) : null}
+      {editor ? editor.model ? (
+        <EndpointEditor
+          title={m.edit_model()}
+          target={`${editor.model.name} · ${editor.connection.displayLabel || editor.connection.providerId}`}
+          initial={endpointSelection(editor.model)}
+          requireEndpoint
+          onCancel={() => setEditor(null)}
+          onSave={async (endpointTypes) => {
+            const result = await api<ConnectionModelCatalog>(
+              `/api/admin/connections/${editor.connection.id}/models/${encodeURIComponent(editor.model!.id)}/endpoints`,
+              { method: "PUT", body: JSON.stringify({ endpointTypes }) },
+            );
+            setCatalog(result);
+            onNotice(m.edit_saved());
+            void publishedRefresh.read();
+          }}
+        />
+      ) : <CustomModelEditor connection={editor.connection} onCancel={() => setEditor(null)} onSaved={(result, id) => {
+        setCatalog(result);
+        onNotice(m.models_add_failed_id({ id }));
+        void publishedRefresh.read();
+      }} /> : null}
       {confirmModel ? (
         <ConfirmDialog
           title={m.models_remove_title({ name: confirmModel.name })}
@@ -2260,6 +2182,37 @@ function ModelsPage({
         />
       ) : null}
     </section>
+  );
+}
+
+function CustomModelEditor({ connection, onCancel, onSaved }: {
+  connection: Connection;
+  onCancel: () => void;
+  onSaved: (catalog: ConnectionModelCatalog, id: string) => void;
+}) {
+  const [id, setId] = useState("");
+  const [name, setName] = useState("");
+  const [types, setTypes] = useState<PublicEndpointType[]>([]);
+  return (
+    <EditDialog
+      title={m.edit_custom_model()}
+      target={connection.displayLabel || connection.providerId}
+      submitLabel={m.action_add()}
+      disabled={!id.trim() || !types.length}
+      errorLabel={m.error_add}
+      onCancel={onCancel}
+      onSave={async () => {
+        const modelId = id.trim();
+        const result = await api<ConnectionModelCatalog>(`/api/admin/connections/${connection.id}/models`, {
+          method: "POST", body: JSON.stringify({ id: modelId, name: name.trim() || undefined, endpointTypes: types }),
+        });
+        onSaved(result, modelId);
+      }}
+    >
+      <label>{m.label_model_id()}<input value={id} onChange={(event) => setId(event.target.value)} placeholder={m.models_custom_placeholder()} autoComplete="off" required /></label>
+      <label>{m.label_name()}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={m.models_optional()} autoComplete="off" /></label>
+      <EndpointFields types={types} onChange={setTypes} />
+    </EditDialog>
   );
 }
 
