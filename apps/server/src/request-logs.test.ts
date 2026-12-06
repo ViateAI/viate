@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { loadConfig } from "./config.js";
 import {
   RequestLogRecorder,
   buildAbnormalPhaseLog,
@@ -136,6 +137,83 @@ describe("RequestLogRecorder", () => {
     assert.equal(listed.length, 1);
     assert.equal(listed[0]?.id, "req-fail-1");
   });
+});
+
+describe("request log retention", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-02-01T12:00:00Z");
+  const ages = [31, 30, 29, 8, 7, 6, 2, 1, 0];
+  const cases: Array<[
+    name: string, listDays: string | undefined, payloadDays: string | undefined, keptRows: number[], keptFiles: number[],
+  ]> = [
+    ["both unset", undefined, undefined, [0, 1, 2, 6], [0, 1, 2, 6, 7]],
+    ["legacy setting only", "2", undefined, [0, 1], [0, 1, 2]],
+    ["blank payload setting from the environment template", "2", "", [0, 1], [0, 1, 2]],
+    ["payload setting only", undefined, "1", [0, 1, 2, 6], [0, 1]],
+    ["30-day list and 1-day payloads", "30", "1", [0, 1, 2, 6, 7, 8, 29], [0, 1]],
+    ["change only the list setting", "2", "1", [0, 1], [0, 1]],
+    ["change only the payload setting; list expires first", "2", "7", [0, 1], [0, 1, 2, 6, 7]],
+  ];
+
+  for (const [name, listDays, payloadDays, keptRows, keptFiles] of cases) {
+    it(name, async (t) => {
+      const dataDir = await mkdtemp(join(tmpdir(), "viate-retention-"));
+      const store = await AdminStore.open(dataDir);
+      t.after(async () => {
+        store.close();
+        await rm(dataDir, { recursive: true, force: true });
+      });
+      t.mock.timers.enable({ apis: ["Date"], now: now - 32 * day });
+      // Seed via the recorder, before reopening with the new retention configuration.
+      const legacyRecorder = new RequestLogRecorder(store, { logPayloads: true });
+      try {
+        for (const age of ages) {
+          // Midnight on the cutoff date is older than the rolling cutoff at noon.
+          const time = Date.parse("2026-02-01T00:00:00Z") - age * day;
+          t.mock.timers.setTime(time);
+          legacyRecorder.record({
+            id: `req-${age}`, startedAt: time, endedAt: time, endpoint: "chat.completions",
+            stream: false, status: 200, outcome: "success", requestModel: "demo", upstreamModel: "demo",
+            providerId: null, connectionId: null, apiKeyId: null, apiKeyPrefix: null, attempts: [],
+            usage: { inputTokens: 9, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            error: null, ttfbMs: null, requestBody: { prompt: age }, responseBody: { answer: age },
+            payloadTruncated: false,
+          });
+          await legacyRecorder.flush();
+        }
+      } finally {
+        await legacyRecorder.close();
+      }
+
+      const config = loadConfig({
+        VIATE_DATA_DIR: dataDir,
+        VIATE_REQUEST_LOG_RETENTION_DAYS: listDays,
+        VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS: payloadDays,
+      });
+      const recorder = new RequestLogRecorder(store, {
+        retentionMs: config.requestLogRetentionMs,
+        payloadRetentionMs: config.requestLogPayloadRetentionMs,
+      });
+      try {
+        await recorder.prune(now);
+        const rows = store.listRequestLogs({ model: "demo" });
+        assert.deepEqual(rows.map((row) => row.id), keptRows.map((age) => `req-${age}`));
+        const files = await readdir(join(dataDir, "request-logs"));
+        const expectedFiles = keptFiles.map((age) => `${new Date(now - age * day).toISOString().slice(0, 10)}.jsonl`);
+        assert.deepEqual(files.sort(), expectedFiles.reverse());
+        for (const [i, row] of rows.entries()) {
+          const age = keptRows[i]!;
+          assert.equal(row.inputTokens, 9);
+          const payload = await readRequestPayload(dataDir, row.payloadPath, row.payloadOffset);
+          assert.deepEqual(payload, keptFiles.includes(age)
+            ? { request: { prompt: age }, response: { status: 200, body: { answer: age } } }
+            : null);
+        }
+      } finally {
+        await recorder.close();
+      }
+    });
+  }
 });
 
 describe("request log privacy", () => {

@@ -63,7 +63,8 @@ The image listens on `0.0.0.0:4317`, sets `VIATE_DATA_DIR=/data` and `VIATE_ADMI
 | `VIATE_USER_MAX_INFLIGHT` | `20` | Per-user cap on requests in flight. At the cap: 429 `too many requests in flight`. Insufficient balance stays 402 |
 | `VIATE_CONNECTION_MAX_INFLIGHT` | `8` | Per published connection, shared by every user. A full connection is skipped. When every candidate is full: 429 `too many requests in flight`, with no upstream call. The slot stays held until that response body is cancelled or read. Restart clears both in-flight counts |
 | `VIATE_LOG_PAYLOADS` | off | Store prompt and response bodies with the request log |
-| `VIATE_REQUEST_LOG_RETENTION_DAYS` | `7` | How long request logs and stored bodies are kept |
+| `VIATE_REQUEST_LOG_RETENTION_DAYS` | `7` | Days to keep request log entries (metadata) |
+| `VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS` | Same as `VIATE_REQUEST_LOG_RETENTION_DAYS` | Days to keep stored prompt and response bodies; set both values to control them independently |
 | `VIATE_PUBLIC_URL` | unset | Issuer for OAuth and OpenID discovery, and the `iss` claim of an `id_token`. No path, query, or fragment. When unset, the issuer is `X-Forwarded-Proto` (or the request protocol) plus `Host` |
 | `VIATE_EPAY_ENDPOINT` | unset | EPay-compatible gateway base URL. Unset disables top-up |
 | `VIATE_EPAY_PID` | unset | Merchant id |
@@ -292,7 +293,8 @@ Default data directory is `~/.viate`. Docker uses `/data`.
 - SQLite: `$VIATE_DATA_DIR/viate.sqlite`
 - Connection secrets: AES-256-GCM, key file `$VIATE_DATA_DIR/credential.key`, mode `0600`
 - Plugin install state: `$VIATE_DATA_DIR/plugins/` (`active/`, `pending/`, `state.json`, lock)
-- Request metadata: `request_logs` in SQLite, kept for `VIATE_REQUEST_LOG_RETENTION_DAYS` (default 7). Prompt and response bodies are written under `$VIATE_DATA_DIR/request-logs/` only when `VIATE_LOG_PAYLOADS` is on (default off), and removed with the same retention. `GET /api/service/usage` reads those rows, so a range outside the retention window is empty.
+- Request metadata: `request_logs` in SQLite, kept for `VIATE_REQUEST_LOG_RETENTION_DAYS` (default 7). `GET /api/service/usage` reads those rows, so a range outside the metadata retention window is empty.
+- Prompt and response bodies: written to UTC-dated JSONL files under `$VIATE_DATA_DIR/request-logs/` only when `VIATE_LOG_PAYLOADS` is on (default off). Cleanup runs at startup and hourly, deleting whole files dated before the UTC cutoff day computed from `VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS`. If unset or blank, this setting follows the metadata retention. If a body expires first, its request entry is still available without the body. If the entry expires first, the body is no longer accessible through the request log API even if its file remains on disk.
 - OAuth clients, authorization codes, and tokens are in the same SQLite database. Only hashes are stored. Expired codes and tokens are deleted by the same cleanup pass as request logs.
 
 The admin connection list returns `hasCredentials`, not the secret.

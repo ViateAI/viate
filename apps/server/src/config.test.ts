@@ -42,6 +42,15 @@ describe("loadConfig", () => {
     assert.throws(() => loadConfig({ VIATE_LOG_PAYLOADS: "sometimes" }), /VIATE_LOG_PAYLOADS/);
   });
 
+  it("rejects invalid payload retention instead of silently inheriting the list retention", () => {
+    for (const days of ["0", "-1", "1.5"]) {
+      assert.throws(
+        () => loadConfig({ VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS: days }),
+        /Invalid VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS/,
+      );
+    }
+  });
+
   it("reads a public issuer and rejects a relative or credentialed URL", () => {
     assert.equal(loadConfig({ VIATE_PUBLIC_URL: " https://viate.example/gateway/ " }).publicUrl, "https://viate.example/gateway");
     assert.equal(loadConfig({ VIATE_PUBLIC_URL: "http://127.0.0.1:4417/" }).publicUrl, "http://127.0.0.1:4417");

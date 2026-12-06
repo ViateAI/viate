@@ -12,7 +12,7 @@ import type {
   RequestLogStats,
 } from "./store.js";
 
-export const REQUEST_LOG_EVENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const REQUEST_LOG_EVENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const REQUEST_LOG_FLUSH_SIZE = 32;
 
 export type { RequestAttemptRecord, RequestLogEndpoint, RequestLogOutcome, RequestLogRecord, RequestLogStats };
@@ -341,6 +341,7 @@ export class RequestLogRecorder {
   private readonly ring = new SecondRing();
   private readonly logPayloads: boolean;
   private readonly retentionMs: number;
+  private readonly payloadRetentionMs: number;
   private scheduled = false;
   private pruneTimer: ReturnType<typeof setInterval> | null = null;
   private writing = false;
@@ -349,10 +350,11 @@ export class RequestLogRecorder {
 
   constructor(
     private readonly store: AdminStore,
-    options: { logPayloads?: boolean; retentionMs?: number } = {},
+    options: { logPayloads?: boolean; retentionMs?: number; payloadRetentionMs?: number } = {},
   ) {
     this.logPayloads = options.logPayloads ?? false;
     this.retentionMs = options.retentionMs ?? REQUEST_LOG_EVENT_TTL_MS;
+    this.payloadRetentionMs = options.payloadRetentionMs ?? this.retentionMs;
     this.pruneTimer = setInterval(() => {
       void this.prune().catch(() => {});
     }, 60 * 60 * 1000);
@@ -440,7 +442,7 @@ export class RequestLogRecorder {
     } catch {
       return;
     }
-    const cutoff = new Date(now - this.retentionMs).toISOString().slice(0, 10);
+    const cutoff = new Date(now - this.payloadRetentionMs).toISOString().slice(0, 10);
     await Promise.all(
       names
         .filter((name) => name.endsWith(".jsonl") && name.slice(0, 10) < cutoff)

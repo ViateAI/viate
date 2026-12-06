@@ -37,6 +37,7 @@ await registerApp(app, {
   connectionMaxInflight: config.connectionMaxInflight,
   logPayloads: config.logPayloads,
   requestLogRetentionMs: config.requestLogRetentionMs,
+  requestLogPayloadRetentionMs: config.requestLogPayloadRetentionMs,
   publicUrl: config.publicUrl,
   payments,
 });

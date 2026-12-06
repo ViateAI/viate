@@ -12,7 +12,7 @@ import { registerServiceRoutes } from "./service.js";
 import { createSubscriptionScheduler } from "./subscription.js";
 import type { AdminStore } from "./store.js";
 import { registerWebAuth } from "./web-auth.js";
-import { REQUEST_LOG_EVENT_TTL_MS, RequestLogRecorder } from "./request-logs.js";
+import { RequestLogRecorder } from "./request-logs.js";
 import { multipartAudioBody } from "./audio.js";
 import { multipartImageBody } from "./images.js";
 import { multipartVideoBody, VIDEO_MULTIPART_PATHS } from "./videos.js";
@@ -34,6 +34,7 @@ export type BuildAppOptions = {
   connectionMaxInflight?: number;
   logPayloads?: boolean;
   requestLogRetentionMs?: number;
+  requestLogPayloadRetentionMs?: number;
   publicUrl?: string | null;
   payments?: PaymentRuntime;
 };
@@ -100,8 +101,9 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
   const store = options.store;
   const requestLogs = store
     ? new RequestLogRecorder(store, {
-        logPayloads: options.logPayloads ?? false,
-        retentionMs: options.requestLogRetentionMs ?? REQUEST_LOG_EVENT_TTL_MS,
+        logPayloads: options.logPayloads,
+        retentionMs: options.requestLogRetentionMs,
+        payloadRetentionMs: options.requestLogPayloadRetentionMs,
       })
     : undefined;
   const providers = new Map((options.providers ?? []).map((provider) => [provider.id, provider]));

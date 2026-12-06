@@ -13,13 +13,20 @@ export type ServerConfig = {
   connectionMaxInflight: number;
   logPayloads: boolean;
   requestLogRetentionMs: number;
+  requestLogPayloadRetentionMs: number;
   publicUrl: string | null;
 };
 
 const DEFAULT_HOST = "0.0.0.0";
 const DEFAULT_PORT = 4317;
+const DAY_MS = 24 * 60 * 60 * 1000;
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const host = env.HOST?.trim() || DEFAULT_HOST;
+  const requestLogRetentionDays = parsePositiveInt(
+    env.VIATE_REQUEST_LOG_RETENTION_DAYS,
+    7,
+    "VIATE_REQUEST_LOG_RETENTION_DAYS",
+  );
   return {
     host,
     port: parsePort(env.PORT),
@@ -33,8 +40,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       "VIATE_CONNECTION_MAX_INFLIGHT",
     ),
     logPayloads: parseFlag(env.VIATE_LOG_PAYLOADS, false, "VIATE_LOG_PAYLOADS"),
-    requestLogRetentionMs:
-      parsePositiveInt(env.VIATE_REQUEST_LOG_RETENTION_DAYS, 7, "VIATE_REQUEST_LOG_RETENTION_DAYS") * 24 * 60 * 60 * 1000,
+    requestLogRetentionMs: requestLogRetentionDays * DAY_MS,
+    requestLogPayloadRetentionMs:
+      parsePositiveInt(
+        env.VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS,
+        requestLogRetentionDays,
+        "VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS",
+      ) * DAY_MS,
     publicUrl: parsePublicUrl(env.VIATE_PUBLIC_URL),
   };
 }
