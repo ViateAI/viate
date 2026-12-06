@@ -79,7 +79,7 @@ export function loadPaymentRuntime(env: NodeJS.ProcessEnv = process.env, gateway
   return { setup: loadEpaySetup(env), gateway };
 }
 
-export async function registerPaymentRoutes(app: FastifyInstance, store: AdminStore, runtime: PaymentRuntime): Promise<void> {
+export function registerPortalPaymentRoutes(app: FastifyInstance, store: AdminStore, runtime: PaymentRuntime): void {
   const now = runtime.now ?? (() => new Date());
 
   app.get("/api/portal/payments", async (request, reply) => {
@@ -129,7 +129,9 @@ export async function registerPaymentRoutes(app: FastifyInstance, store: AdminSt
     }
     return { order: viewOrder(order, now()) };
   });
+}
 
+export function registerEpayNotifyRoute(app: FastifyInstance, store: AdminStore, runtime: PaymentRuntime): void {
   app.route({
     method: ["GET", "POST"],
     url: "/api/payments/epay/notify",

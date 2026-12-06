@@ -7,7 +7,7 @@ import type { ProviderHandler } from "@viateai/sdk";
 import { buildApp, type App } from "./app.js";
 import { resetRoutingStateForTests } from "./routing.js";
 import { AdminStore } from "./store.js";
-import { issueClient, zeroModelPrices } from "./test-support.js";
+import { seedTestAdmin, testAdminAccount, issueClient, zeroModelPrices } from "./test-support.js";
 import type { PluginOperator } from "./admin.js";
 
 const ORIGIN = "http://localhost:80";
@@ -253,29 +253,21 @@ describe("model alias routing", () => {
 });
 
 describe("model alias admin API", () => {
-  it("rejects a disabled admin and a missing csrf token", async () => {
+  it("keeps management closed without a grant and rejects a missing CSRF token after a grant", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-alias-admin-"));
     const store = await AdminStore.open(dataDir);
-    const disabled = await buildApp({
+    const app = await buildApp({
       logger: false,
       store,
       pluginManager: plugins(),
-      adminEnabled: false,
-      providers: [],
-    });
-    const closed = await buildApp({
-      logger: false,
-      store,
-      pluginManager: plugins(),
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       providers: [],
     });
     try {
-      const blocked = await disabled.inject({ method: "GET", url: "/api/admin/model-aliases" });
+      const blocked = await app.inject({ method: "GET", url: "/api/admin/model-aliases" });
       assert.equal(blocked.statusCode, 503);
-      const session = await login(closed);
-      const noCsrf = await closed.inject({
+      seedTestAdmin(store);
+      const session = await login(app);
+      const noCsrf = await app.inject({
         method: "PUT",
         url: aliasUrl("gemini-3.8-flash"),
         headers: { ...originHeaders(), cookie: session.cookie },
@@ -283,8 +275,7 @@ describe("model alias admin API", () => {
       });
       assert.equal(noCsrf.statusCode, 403);
     } finally {
-      await disabled.close();
-      await closed.close();
+      await app.close();
       store.close();
       await rm(dataDir, { recursive: true, force: true });
     }
@@ -293,12 +284,11 @@ describe("model alias admin API", () => {
   it("creates, replaces, and deletes an alias, and rejects chains", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-alias-crud-"));
     const store = await AdminStore.open(dataDir);
+    seedTestAdmin(store);
     const app = await buildApp({
       logger: false,
       store,
       pluginManager: plugins(),
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       providers: [],
     });
     try {
@@ -365,13 +355,12 @@ describe("model alias admin API", () => {
   it("keeps special-character aliases distinct through admin CRUD and proxy routing", async (t) => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-alias-identity-"));
     const store = await AdminStore.open(dataDir);
+    seedTestAdmin(store);
     const seen: SeenCall[] = [];
     const app = await buildApp({
       logger: false,
       store,
       pluginManager: plugins(),
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       providers: [handler("alpha", seen)],
       modelPrices: zeroModelPrices,
     });
@@ -559,9 +548,9 @@ type Session = { cookie: string; csrf: string };
 async function login(app: App): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/admin/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
-    payload: { password: "correct-horse" },
+    payload: testAdminAccount,
   });
   assert.equal(response.statusCode, 200);
   const setCookie = response.headers["set-cookie"];

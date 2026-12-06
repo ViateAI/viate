@@ -349,7 +349,23 @@ textarea {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  max-width: 100%;
   flex-shrink: 0;
+}
+
+.console-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.console-link:hover {
+  background: var(--accent);
 }
 
 .login-locale {
@@ -900,6 +916,56 @@ textarea {
   font-size: 1.35rem;
 }
 
+.web-login {
+  --control-border: color-mix(in srgb, var(--muted-foreground) 85%, var(--background));
+}
+
+.web-login .meta {
+  overflow-wrap: anywhere;
+}
+
+.web-login input,
+.web-login .login-switch-account,
+.web-login .login-locale .segmented,
+.web-login .login-locale .segmented button + button {
+  border-color: var(--control-border);
+}
+
+.web-login input,
+.web-login .login-switch-account {
+  min-height: 44px;
+}
+
+.web-login form.form > button {
+  width: 100%;
+  min-height: 44px;
+}
+
+.web-login .login-locale button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.web-login .login-locale button:focus-visible {
+  outline-offset: -2px;
+}
+
+.login-continue {
+  min-height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--foreground);
+  border-radius: var(--radius);
+  color: var(--background);
+  background: var(--foreground);
+  text-decoration: none;
+}
+
+.login-continue:hover {
+  background: color-mix(in srgb, var(--primary) 88%, var(--background));
+}
+
 .form {
   display: grid;
   gap: 12px;
@@ -1325,7 +1391,7 @@ body:has(.edit-dialog[open]) { overflow: hidden; }
 }
 
 @media (max-width: 800px) {
-  button, input, select {
+  button, input, select, .console-link {
     min-height: 44px;
   }
 

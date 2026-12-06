@@ -7,8 +7,6 @@ export type ServerConfig = {
   host: string;
   port: number;
   dataDir: string;
-  adminPassword: string | null;
-  adminEnabled: boolean;
   adminUiDist: string | null;
   trustProxy: boolean | string;
   userMaxInflight: number;
@@ -22,13 +20,10 @@ const DEFAULT_HOST = "0.0.0.0";
 const DEFAULT_PORT = 4317;
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const host = env.HOST?.trim() || DEFAULT_HOST;
-  const adminPassword = env.VIATE_ADMIN_PASSWORD?.trim() || null;
   return {
     host,
     port: parsePort(env.PORT),
     dataDir: defaultDataDir(env),
-    adminPassword,
-    adminEnabled: Boolean(adminPassword),
     adminUiDist: resolveAdminUiDist(env),
     trustProxy: parseTrustProxy(env.VIATE_TRUST_PROXY),
     userMaxInflight: parsePositiveInt(env.VIATE_USER_MAX_INFLIGHT, 20, "VIATE_USER_MAX_INFLIGHT"),

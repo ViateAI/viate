@@ -1,4 +1,4 @@
-import { sameOrigin } from "./admin.js";
+import { sameOrigin } from "./web-auth.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { loadOidcSigner, type IdTokenClaims } from "./oidc.js";
 import { LoginRateLimiter } from "./rate-limit.js";

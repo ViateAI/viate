@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { access, constants, stat } from "node:fs/promises";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { WebAuth } from "./web-auth.js";
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -15,7 +16,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 };
 
-export async function registerAdminStatic(app: FastifyInstance, distDir: string | null): Promise<void> {
+export async function registerAdminStatic(app: FastifyInstance, distDir: string | null, webAuth: WebAuth | null): Promise<void> {
   if (!distDir) {
     return;
   }
@@ -26,32 +27,29 @@ export async function registerAdminStatic(app: FastifyInstance, distDir: string 
     return;
   }
 
+  const index = join(distDir, "index.html");
   app.get("/", async (request, reply) => redirectToPortal(request, reply));
-  app.get("/portal", async (_request, reply) => sendFile(reply, join(distDir, "index.html")));
-  app.get("/portal/*", async (_request, reply) => sendFile(reply, join(distDir, "index.html")));
+  app.get("/login", async (_request, reply) => sendFile(reply, index));
+  app.get("/portal", async (_request, reply) => sendFile(reply, index));
+  app.get("/portal/*", async (_request, reply) => sendFile(reply, index));
 
-  await app.register(
-    async (scope) => {
-      scope.get("/", async (_request, reply) => sendFile(reply, join(distDir, "index.html")));
-      scope.get("/*", async (request, reply) => {
-        const rest = String((request.params as Record<string, string>)["*"] ?? "");
-        const candidate = resolve(distDir, rest);
-        if (!isInside(distDir, candidate)) {
-          return reply.code(404).send();
-        }
-        try {
-          const info = await stat(candidate);
-          if (info.isFile()) {
-            return sendFile(reply, candidate);
-          }
-        } catch {
-          // SPA fallback
-        }
-        return sendFile(reply, join(distDir, "index.html"));
-      });
-    },
-    { prefix: "/admin" },
-  );
+  const assetDir = join(distDir, "assets");
+  app.get<{ Params: { "*": string } }>("/admin/assets/*", async (request, reply) => {
+    const candidate = resolve(assetDir, request.params["*"]);
+    if (!isInside(assetDir, candidate)) return reply.code(404).send();
+    const info = await stat(candidate).catch(() => null);
+    if (!info?.isFile()) return reply.code(404).send();
+    return sendFile(reply, candidate);
+  });
+
+  const adminPage = async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!webAuth?.identify(request)?.canAdmin) {
+      return reply.header("cache-control", "no-store").redirect(`/login?next=${encodeURIComponent(request.url)}`);
+    }
+    return sendFile(reply, index);
+  };
+  app.get("/admin", adminPage);
+  app.get("/admin/*", adminPage);
 }
 
 function redirectToPortal(request: FastifyRequest, reply: FastifyReply) {

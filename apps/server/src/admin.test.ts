@@ -8,6 +8,7 @@ import { redactSource, type ListedPlugin } from "@viateai/plugin-manager";
 import type { ProviderHandler } from "@viateai/sdk";
 import type { PluginOperator } from "./admin.js";
 import { buildApp, type App } from "./app.js";
+import { seedTestAdmin, testAdminAccount } from "./test-support.js";
 import { AdminStore, type RequestLogRecord } from "./store.js";
 
 const ORIGIN = "http://localhost:80";
@@ -18,19 +19,29 @@ describe("admin API", () => {
   let store: AdminStore;
   let plugins: FakePlugins;
   let app: App;
+  let beforeOAuthExchange: (() => void) | undefined;
 
   before(async () => {
     dataDir = await mkdtemp(join(tmpdir(), "viate-admin-"));
     store = await AdminStore.open(dataDir);
+    seedTestAdmin(store);
     plugins = new FakePlugins();
+    const provider = testProvider();
+    const oauthFixture: ProviderHandler = {
+      id: "oauth-fixture",
+      startOAuth: provider.startOAuth,
+      async exchangeOAuth(input) {
+        const result = await provider.exchangeOAuth!(input);
+        beforeOAuthExchange?.();
+        return result;
+      },
+    };
     app = await buildApp({
       logger: false,
       pluginManager: plugins,
       store,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       pluginFailures: [{ name: "@viate/broken", error: "register exploded" }],
-      providers: [testProvider()],
+      providers: [provider, oauthFixture],
     });
   });
 
@@ -53,20 +64,20 @@ describe("admin API", () => {
     assert.equal(install.statusCode, 401);
   });
 
-  it("rejects cross-origin login and requires the admin password", async () => {
+  it("rejects cross-origin login and rejects incorrect credentials", async () => {
     const cross = await app.inject({
       method: "POST",
-      url: "/api/admin/login",
+      url: "/api/auth/login",
       headers: { host: HOST, origin: "http://evil.example" },
-      payload: { password: "correct-horse" },
+      payload: testAdminAccount,
     });
     assert.equal(cross.statusCode, 403);
 
     const wrong = await app.inject({
       method: "POST",
-      url: "/api/admin/login",
+      url: "/api/auth/login",
       headers: originHeaders(),
-      payload: { password: "nope" },
+      payload: { email: testAdminAccount.email, password: "nope" },
     });
     assert.equal(wrong.statusCode, 401);
   });
@@ -100,15 +111,16 @@ describe("admin API", () => {
 
     const ok = await app.inject({
       method: "GET",
-      url: "/api/admin/session",
+      url: "/api/auth/session",
       headers: { cookie: session.cookie },
     });
     assert.equal(ok.statusCode, 200);
-    assert.equal(ok.json().authenticated, true);
+    assert.equal(ok.json().canAdmin, true);
+    assert.equal(ok.json().user.email, testAdminAccount.email);
 
     const logout = await app.inject({
       method: "POST",
-      url: "/api/admin/logout",
+      url: "/api/auth/logout",
       headers: {
         ...originHeaders(),
         cookie: session.cookie,
@@ -939,6 +951,7 @@ describe("admin API", () => {
     assert.equal(started.json().session, undefined);
     const callbackUrl = new URL(started.json().authorizationUrl as string);
     const state = callbackUrl.searchParams.get("state");
+    assert.equal((await app.inject("/api/admin/oauth/callback?state=not-a-transaction")).statusCode, 400);
     const callback = await app.inject({
       method: "GET",
       url: `/api/admin/oauth/callback?state=${encodeURIComponent(state ?? "")}&code=oauth-code`,
@@ -947,6 +960,7 @@ describe("admin API", () => {
     assert.equal(callback.headers.location, "/admin/");
     assert.equal(store.getConnection(id)?.displayLabel, "oauth.example");
     assert.deepEqual(store.getCredentials(id), { token: "oauth-code" });
+    assert.equal((await app.inject(callbackUrl.pathname + callbackUrl.search)).statusCode, 400);
 
     const named = await authed(app, session, {
       method: "POST",
@@ -967,6 +981,42 @@ describe("admin API", () => {
     assert.equal(store.getConnection(namedId)?.displayLabel, "custom-oauth");
     assert.deepEqual(store.getCredentials(namedId), { token: "named-code" });
   });
+
+  for (const transition of ["revoke", "disable before callback", "disable during exchange"] as const) {
+    it(`preserves connection credentials when the Provider OAuth initiator loses access: ${transition}`, async () => {
+      const account = { email: `${crypto.randomUUID()}@example.test`, password: "fixture-password" };
+      const operator = store.createUser({ ...account, name: "OAuth operator" });
+      const db = new DatabaseSync(join(dataDir, "viate.sqlite"));
+      try {
+        db.prepare("INSERT INTO admin_grants (user_id) VALUES (?)").run(operator.id);
+        const session = await login(app, account.password, account.email);
+        const { id } = store.createConnection("oauth-fixture", "existing label");
+        store.putCredentials(id, { token: "existing fixture value" });
+        const saved = store.getConnection(id);
+        const started = await authed(app, session, { method: "POST", url: `/api/admin/connections/${id}/oauth/start` });
+        assert.equal(started.statusCode, 200);
+        const callback = new URL(started.json().authorizationUrl);
+        callback.searchParams.set("code", "fixture-result");
+        let providerCalls = 0;
+        beforeOAuthExchange = () => {
+          providerCalls++;
+          if (transition === "disable during exchange") store.updateUser(operator.id, { status: "disabled" });
+        };
+        if (transition === "revoke") db.prepare("DELETE FROM admin_grants WHERE user_id = ?").run(operator.id);
+        if (transition === "disable before callback") store.updateUser(operator.id, { status: "disabled" });
+
+        const response = await app.inject(callback.pathname + callback.search);
+        assert.equal(response.statusCode, 403);
+        assert.equal(providerCalls, transition === "disable during exchange" ? 1 : 0);
+        assert.equal(store.hasActiveAdmin(), true); // The fixture's original operator remains authorized.
+        assert.deepEqual(store.getConnection(id), saved);
+        assert.deepEqual(store.getCredentials(id), { token: "existing fixture value" });
+      } finally {
+        beforeOAuthExchange = undefined;
+        db.close();
+      }
+    });
+  }
 
   it("creates credentials atomically and renames without leaving an orphan", async () => {
     const session = await login(app, "correct-horse");
@@ -1324,7 +1374,7 @@ describe("admin API", () => {
   });
 });
 
-describe("admin disabled without password", () => {
+describe("admin disabled without an explicit account", () => {
   it("returns 503 for management routes", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-admin-off-"));
     const store = await AdminStore.open(dataDir);
@@ -1332,15 +1382,11 @@ describe("admin disabled without password", () => {
       logger: false,
       pluginManager: new FakePlugins(),
       store,
-      adminPassword: null,
-      adminEnabled: false,
     });
     try {
       const response = await app.inject({
-        method: "POST",
-        url: "/api/admin/login",
-        headers: originHeaders(),
-        payload: { password: "x" },
+        method: "GET",
+        url: "/api/admin/users",
       });
       assert.equal(response.statusCode, 503);
     } finally {
@@ -1364,13 +1410,12 @@ describe("admin connection models", () => {
   before(async () => {
     dataDir = await mkdtemp(join(tmpdir(), "viate-admin-models-"));
     store = await AdminStore.open(dataDir);
+    seedTestAdmin(store);
     plugins = new FakePlugins();
     app = await buildApp({
       logger: false,
       pluginManager: plugins,
       store,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       providers: [testProvider(listed)],
     });
   });
@@ -2014,18 +2059,18 @@ function testProvider(models?: Array<Record<string, unknown>>): ProviderHandler 
 
 type Session = { cookie: string; csrf: string };
 
-async function login(app: App, password: string): Promise<Session> {
+async function login(app: App, password: string, email = testAdminAccount.email): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/admin/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
-    payload: { password },
+    payload: { email, password },
   });
   assert.equal(response.statusCode, 200);
   const setCookie = response.headers["set-cookie"];
   const cookies = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
   const cookie = cookies.map((part) => String(part).split(";")[0]).join("; ");
-  assert.match(cookie, /viate_admin=/);
+  assert.match(cookie, /viate_web=/);
   assert.match(cookies.join("\n"), /HttpOnly/i);
   assert.match(cookies.join("\n"), /SameSite=Strict/i);
   return { cookie, csrf: response.json().csrf as string };

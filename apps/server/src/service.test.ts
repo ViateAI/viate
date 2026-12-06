@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import type { PluginOperator } from "./admin.js";
 import { buildApp, type App } from "./app.js";
+import { seedTestAdmin, testAdminAccount } from "./test-support.js";
 import type { RequestLogRecord } from "./store.js";
 import { AdminStore } from "./store.js";
 
@@ -17,11 +18,10 @@ const open: Fixture[] = [];
 async function createFixture(): Promise<Fixture> {
   const dataDir = await mkdtemp(join(tmpdir(), "viate-service-"));
   const store = await AdminStore.open(dataDir);
+  seedTestAdmin(store);
   const app = await buildApp({
     logger: false,
     store,
-    adminPassword: "correct-horse",
-    adminEnabled: true,
     pluginManager: emptyPlugins(),
     publicUrl: "https://viate.example",
   });
@@ -272,9 +272,9 @@ type Session = { cookie: string; csrf: string };
 async function loginAdmin(app: App): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/admin/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
-    payload: { password: "correct-horse" },
+    payload: testAdminAccount,
   });
   assert.equal(response.statusCode, 200);
   return { cookie: cookieHeader(response.headers["set-cookie"]), csrf: response.json().csrf as string };
@@ -283,7 +283,7 @@ async function loginAdmin(app: App): Promise<Session> {
 async function loginPortal(app: App, email: string, password: string): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/portal/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
     payload: { email, password },
   });

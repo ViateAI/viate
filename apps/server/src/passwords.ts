@@ -7,6 +7,12 @@ const KEYLEN = 32;
 
 const DUMMY_SALT = Buffer.alloc(16, 1);
 const DUMMY_HASH = Buffer.alloc(KEYLEN, 2);
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function canonicalEmail(email: string): string | null {
+  const normalized = email.trim().toLowerCase();
+  return normalized.length <= 254 && EMAIL_PATTERN.test(normalized) ? normalized : null;
+}
 
 export function hashPassword(password: string): string {
   const salt = randomBytes(16);

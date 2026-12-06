@@ -273,7 +273,7 @@ function ResetPassword({ user, onCancel, onSave }: {
 }) {
   const [password, setPassword] = useState("");
   return (
-    <EditDialog title={m.action_reset_password()} target={user} submitLabel={m.action_reset_password()} errorLabel={m.error_update} onCancel={onCancel} onSave={() => onSave(password)}>
+    <EditDialog title={m.action_reset_password()} target={user} description={m.users_admin_password_help()} submitLabel={m.action_reset_password()} errorLabel={m.error_update} onCancel={onCancel} onSave={() => onSave(password)}>
       <label>
         {m.label_reset_password()}
         <input type="password" autoComplete="new-password" minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} required />

@@ -3,9 +3,6 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import {
   api,
   isApiError,
-  loadSession,
-  login,
-  logout,
   type AdminPlugin,
   type AdminPublishedModel,
   type ClientApiKey,
@@ -31,10 +28,11 @@ import { formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
 import { m } from "./paraglide/messages.js";
 import { OAuthClientsPage } from "./oauth-clients";
-import { PortalApp } from "./portal";
+import { OAuthLoginPage, PortalApp } from "./portal";
 import { PricesPage } from "./prices";
 import { RequestsPage } from "./requests";
 import { UsersPage } from "./users";
+import { isAdminPath, loginPath, useWebLogout, useWebSession, WebLoading, WebLoginPage, WebRedirect, WebSessionError } from "./web-login";
 
 type Page = "plugins" | "connections" | "balances" | "models" | "prices" | "channels" | "users" | "oauth-clients" | "api-keys" | "requests" | "logs";
 
@@ -75,133 +73,21 @@ function defaultFieldValues(method: AuthMethod | undefined): Record<string, stri
 }
 
 export function App() {
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
-  if (path === "/portal" || path.startsWith("/portal/")) {
-    return <PortalApp />;
-  }
-  return <AdminApp />;
+  const path = location.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/portal/oauth-login") return <OAuthLoginPage />;
+  if (path === "/login") return <WebLoginPage />;
+  return <WebConsole admin={isAdminPath(path)} />;
 }
 
-function AdminApp() {
-  const [ready, setReady] = useState(false);
-  const [authed, setAuthed] = useState(false);
-  const [disabled, setDisabled] = useState(false);
-  const [bootError, setBootError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    loadSession()
-      .then((ok) => {
-        if (!cancelled) {
-          setAuthed(ok);
-          setReady(true);
-        }
-      })
-      .catch((error) => {
-        if (cancelled) {
-          return;
-        }
-        if (isApiError(error) && error.status === 503) {
-          setDisabled(true);
-        } else {
-          setBootError(isApiError(error) ? error.message : m.error_load_session());
-        }
-        setReady(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (!ready) {
-    return <p className="empty">{m.admin_loading()}</p>;
+function WebConsole({ admin }: { admin: boolean }) {
+  const { identity, error } = useWebSession();
+  if (error) return <WebSessionError error={error} />;
+  if (identity === undefined) return <WebLoading />;
+  if (!identity || (admin && !identity.canAdmin)) {
+    return <WebRedirect to={loginPath(location.pathname + location.search)} />;
   }
-  if (disabled) {
-    return (
-      <div className="login-screen">
-      <main className="login">
-        <div className="login-locale"><LocaleSwitch /></div>
-        <h1>{m.admin_disabled_title()}</h1>
-        <p>
-          <ParaglideMessage
-            message={m.admin_disabled_body}
-            markup={{ code: ({ children }) => <code>{children}</code> }}
-          />
-        </p>
-      </main>
-      </div>
-    );
-  }
-  if (bootError) {
-    return (
-      <div className="login-screen">
-      <main className="login">
-        <div className="login-locale"><LocaleSwitch /></div>
-        <h1>{m.admin_boot_title()}</h1>
-        <p className="banner error">{bootError}</p>
-      </main>
-      </div>
-    );
-  }
-  if (!authed) {
-    return <LoginForm onLoggedIn={() => setAuthed(true)} />;
-  }
-  return <Console onLogout={() => setAuthed(false)} />;
-}
-
-function LoginForm({ onLoggedIn }: { onLoggedIn: () => void }) {
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  return (
-    <div className="login-screen">
-    <main className="login">
-      <div className="login-locale"><LocaleSwitch /></div>
-      <div className="brand">
-        <span className="brand-mark" aria-hidden="true">V</span>
-        <div>
-          <div className="brand-name">Viate</div>
-          <div className="brand-sub">{m.admin_brand()}</div>
-        </div>
-      </div>
-      <h1>{m.admin_login_title()}</h1>
-      <p className="meta">{m.admin_login_subtitle()}</p>
-      <form
-        className="form"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError(null);
-          try {
-            await login(password);
-            onLoggedIn();
-          } catch (err) {
-            setError(isApiError(err) ? err.message : m.error_login());
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <label>
-          {m.label_password()}
-          <input
-            type="password"
-            name="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            required
-          />
-        </label>
-        {error ? <p className="banner error" role="alert">{error}</p> : null}
-        <button className="primary" type="submit" disabled={busy}>
-          {busy ? m.busy_signing_in() : m.action_sign_in()}
-        </button>
-      </form>
-    </main>
-    </div>
-  );
+  if (admin) return <Console />;
+  return <PortalApp initialUser={identity.user} canAdmin={identity.canAdmin} />;
 }
 
 const ADMIN_PAGES: Page[] = ["plugins", "connections", "balances", "models", "prices", "channels", "users", "oauth-clients", "api-keys", "requests", "logs"];
@@ -225,7 +111,8 @@ function pagePath(page: Page): string {
   return page === "plugins" ? "/admin" : `/admin/${page}`;
 }
 
-function Console({ onLogout }: { onLogout: () => void }) {
+function Console() {
+  const exit = useWebLogout(location.pathname + location.search);
   const [page, setPage] = useState<Page>(() => pageFromPathname(window.location.pathname));
   const [notice, setNotice] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -281,10 +168,8 @@ function Console({ onLogout }: { onLogout: () => void }) {
           <button
             className="ghost"
             type="button"
-            onClick={async () => {
-              await logout();
-              onLogout();
-            }}
+            onClick={exit.signOut}
+            disabled={exit.busy}
           >
             {m.action_log_out()}
           </button>
@@ -297,19 +182,19 @@ function Console({ onLogout }: { onLogout: () => void }) {
             <p className="page-desc">{pageDescription(page)}</p>
           </div>
           <div className="topbar-actions">
+            <a className="console-link" href="/portal">{m.web_open_portal()}</a>
             <LocaleSwitch />
             <button
               className="logout-mobile ghost"
               type="button"
-              onClick={async () => {
-                await logout();
-                onLogout();
-              }}
+              onClick={exit.signOut}
+              disabled={exit.busy}
             >
               {m.action_log_out()}
             </button>
           </div>
         </div>
+        {exit.error ? <p className="banner error" role="alert">{exit.error}</p> : null}
         {notice ? <p className="banner ok" role="status">{notice}</p> : null}
         {page === "plugins" ? <PluginsPage onNotice={setNotice} /> : null}
         {page === "connections" ? (

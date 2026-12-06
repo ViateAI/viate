@@ -10,8 +10,14 @@ const config = loadConfig();
 const payments = loadPaymentRuntime();
 const manager = new PluginManager({ dataDir: config.dataDir });
 const app = createApp({ trustProxy: config.trustProxy });
+if (process.env.VIATE_ADMIN_PASSWORD || process.env.VIATE_ADMIN_EMAIL || process.env.VIATE_ADMIN_ACCOUNT_PASSWORD) {
+  app.log.warn("legacy VIATE_ADMIN_* credentials are ignored; see administrator access in README.md");
+}
 const loaded = await loadActivePlugins(manager, { log: pluginLoggerFromFastify(app.log) });
 const store = await AdminStore.open(config.dataDir);
+if (!store.hasActiveAdmin()) {
+  app.log.info("no active account has an administrator grant; see administrator access in README.md");
+}
 const modelPrices = createModelPriceCatalog({
   store,
   log: {
@@ -25,8 +31,6 @@ await registerApp(app, {
   pluginFailures: loaded.failures,
   pluginManager: manager,
   store,
-  adminPassword: config.adminPassword,
-  adminEnabled: config.adminEnabled,
   adminUiDist: config.adminUiDist,
   modelPrices,
   userMaxInflight: config.userMaxInflight,
@@ -75,7 +79,6 @@ try {
     {
       plugins: loaded.plugins.map((plugin) => plugin.id),
       pluginFailures: loaded.failures.map((failure) => failure.name),
-      adminEnabled: config.adminEnabled,
     },
     "viate server started",
   );

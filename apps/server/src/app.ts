@@ -7,11 +7,11 @@ import { registerAdminStatic } from "./static.js";
 import { registerOAuthRoutes } from "./oauth.js";
 import { registerPortalRoutes } from "./portal.js";
 import { LoginRateLimiter } from "./rate-limit.js";
-import { loadPaymentRuntime, registerPaymentRoutes, type PaymentRuntime } from "./payments.js";
+import { loadPaymentRuntime, registerEpayNotifyRoute, registerPortalPaymentRoutes, type PaymentRuntime } from "./payments.js";
 import { registerServiceRoutes } from "./service.js";
 import { createSubscriptionScheduler } from "./subscription.js";
 import type { AdminStore } from "./store.js";
-import type { SessionStore } from "./sessions.js";
+import { registerWebAuth } from "./web-auth.js";
 import { REQUEST_LOG_EVENT_TTL_MS, RequestLogRecorder } from "./request-logs.js";
 import { multipartAudioBody } from "./audio.js";
 import { multipartImageBody } from "./images.js";
@@ -28,10 +28,7 @@ export type BuildAppOptions = {
   pluginFailures?: PluginLoadFailure[];
   pluginManager?: PluginOperator;
   store?: AdminStore;
-  adminPassword?: string | null;
-  adminEnabled?: boolean;
   adminUiDist?: string | null;
-  sessions?: SessionStore;
   modelPrices?: ModelPriceLookup;
   userMaxInflight?: number;
   connectionMaxInflight?: number;
@@ -134,30 +131,33 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
   };
   const dispatchChat = await registerChatRoute(app, chat);
 
-  if (options.pluginManager && store) {
-    await registerAdminRoutes(app, {
-      enabled: options.adminEnabled ?? Boolean(options.adminPassword),
-      password: options.adminPassword ?? null,
-      pluginManager: options.pluginManager,
-      store,
-      providers: options.providers ?? [],
-      pluginFailures: options.pluginFailures ?? [],
-      sessions: options.sessions,
-      requestLogs,
-      subscriptions,
-      modelPrices: options.modelPrices,
+  const loginLimiter = new LoginRateLimiter();
+  const pluginManager = options.pluginManager;
+  const webAuth = store ? registerWebAuth(app, store, loginLimiter, Boolean(pluginManager)) : null;
+  if (store && webAuth) {
+    if (pluginManager) {
+      await app.register(async (scope) => registerAdminRoutes(scope, {
+        webAuth,
+        pluginManager,
+        store,
+        providers: options.providers ?? [],
+        pluginFailures: options.pluginFailures ?? [],
+        requestLogs,
+        subscriptions,
+        modelPrices: options.modelPrices,
+      }));
+    }
+    const payments = options.payments ?? loadPaymentRuntime({});
+    await app.register(async (scope) => {
+      await registerPortalRoutes(scope, { store, webAuth, dispatchChat });
+      registerPortalPaymentRoutes(scope, store, payments);
     });
-  }
-
-  if (store) {
-    const loginLimiter = new LoginRateLimiter();
-    await registerPortalRoutes(app, { store, loginLimiter, dispatchChat });
     await registerOAuthRoutes(app, { store, publicUrl: options.publicUrl ?? null, loginLimiter });
     await registerServiceRoutes(app, { store });
-    await registerPaymentRoutes(app, store, options.payments ?? loadPaymentRuntime({}));
+    registerEpayNotifyRoute(app, store, payments);
   }
 
-  await registerAdminStatic(app, options.adminUiDist ?? null);
+  await registerAdminStatic(app, options.adminUiDist ?? null, webAuth);
   return app;
 }
 

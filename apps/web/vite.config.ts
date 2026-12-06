@@ -17,7 +17,7 @@ function portalDevServer(): Plugin {
           res.end();
           return;
         }
-        if (path === "/portal" || path.startsWith("/portal/")) {
+        if (path === "/login" || path === "/portal" || path.startsWith("/portal/")) {
           req.url = `/admin/${query}`;
           next();
           return;

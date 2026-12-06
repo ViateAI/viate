@@ -38,7 +38,7 @@ describe("client address behind a proxy", () => {
     await direct.close();
   });
 
-  it("limits portal login per forwarded address and email", async () => {
+  it("limits Web login per forwarded address and email", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-login-rate-"));
     const store = await AdminStore.open(dataDir);
     const app = await buildApp({ logger: false, store, trustProxy: "loopback,uniquelocal" });
@@ -64,7 +64,7 @@ describe("client address behind a proxy", () => {
 function login(app: App, email: string, forwardedFor: string) {
   return app.inject({
     method: "POST",
-    url: "/api/portal/login",
+    url: "/api/auth/login",
     remoteAddress: "10.0.0.8",
     headers: {
       host: "localhost",

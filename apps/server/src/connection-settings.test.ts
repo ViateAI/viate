@@ -9,7 +9,7 @@ import type { JsonPostRequest, ProviderConnection, ProviderHandler } from "@viat
 import type { PluginOperator } from "./admin.js";
 import { buildApp, type App } from "./app.js";
 import { AdminStore } from "./store.js";
-import { issueClient, zeroModelPrices } from "./test-support.js";
+import { seedTestAdmin, testAdminAccount, issueClient, zeroModelPrices } from "./test-support.js";
 
 const ORIGIN = "http://localhost:80";
 const HOST = "localhost:80";
@@ -185,13 +185,12 @@ describe("connection settings passthrough", () => {
     const connection = store.createConnection("fixture", "oauth");
     store.setConnectionSettings(connection.id, { allowFast: false });
     const seen: SeenCall[] = [];
+    seedTestAdmin(store);
     const app = await buildApp({
       logger: false,
       store,
       providers: [provider(seen, new Set())],
       pluginManager: fakePlugins(),
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       modelPrices: zeroModelPrices,
     });
     try {
@@ -343,13 +342,12 @@ async function openFixture(): Promise<Fixture> {
   const store = await AdminStore.open(dataDir);
   const seen: SeenCall[] = [];
   const fail = new Set<string>();
+  seedTestAdmin(store);
   const app = await buildApp({
     logger: false,
     store,
     providers: [provider(seen, fail)],
     pluginManager: fakePlugins(),
-    adminPassword: "correct-horse",
-    adminEnabled: true,
     modelPrices: zeroModelPrices,
   });
   const client = issueClient(store, "settings");
@@ -494,9 +492,9 @@ type Session = { cookie: string; csrf: string };
 async function login(app: App): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/admin/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
-    payload: { password: "correct-horse" },
+    payload: testAdminAccount,
   });
   assert.equal(response.statusCode, 200);
   const setCookie = response.headers["set-cookie"];

@@ -11,12 +11,11 @@ Gateway for OpenAI-shaped `/v1` traffic. Provider capabilities come from plugins
 
 ```bash
 pnpm install
-export VIATE_ADMIN_PASSWORD='replace-me'
 pnpm dev
 pnpm dev:web
 ```
 
-`pnpm dev` is the API. It listens on `0.0.0.0:4317`. There is no default admin password.
+`pnpm dev` is the API. It listens on `0.0.0.0:4317`. There is no default administrator; see [Administrator access](#administrator-access) for setup.
 
 `pnpm dev:web` is the Vite admin on port `5173`, base `/admin/`. It proxies `/api`, `/health`, `/oauth`, and `/.well-known` to `127.0.0.1:4317`. `/` redirects to `/portal`.
 
@@ -36,11 +35,10 @@ pnpm test
 `compose.yaml` sets `image: ghcr.io/viateai/viate:latest` and still builds the local `Dockerfile`.
 
 ```bash
-export VIATE_ADMIN_PASSWORD='replace-me'
 docker compose up -d --build
 ```
 
-`docker compose up -d --build` builds locally and tags `ghcr.io/viateai/viate:latest`. `VIATE_ADMIN_PASSWORD` comes from the environment or a gitignored `.env` beside `compose.yaml`. `.env.example` is the template. Compose reads `${VIATE_ADMIN_PASSWORD:-}`. Empty means admin stays disabled.
+`docker compose up -d --build` builds locally and tags `ghcr.io/viateai/viate:latest`. Use `.env.example` as the deployment environment template. To enable management, follow [Administrator access](#administrator-access) against the initialized container.
 
 A published gateway release (`v*`) builds `ghcr.io/viateai/viate:latest` and `ghcr.io/viateai/viate:<release tag>` from that tag. An SDK release (`sdk-v*`) publishes `@viateai/sdk` and does not build the image. `workflow_dispatch` pushes only `ghcr.io/viateai/viate:sha-<full commit sha>` and does not move `:latest`.
 
@@ -59,7 +57,6 @@ The image listens on `0.0.0.0:4317`, sets `VIATE_DATA_DIR=/data` and `VIATE_ADMI
 | `HOST` | `0.0.0.0` | Bind address |
 | `PORT` | `4317` | Bind port. Integer from 1 to 65535 |
 | `VIATE_DATA_DIR` | `~/.viate` | State root. Docker uses `/data` |
-| `VIATE_ADMIN_PASSWORD` | unset | Enables `/api/admin`. No default |
 | `VIATE_ADMIN_UI_DIST` | built UI, if found | Directory that contains admin `index.html` |
 | `VIATE_PNPM` | `pnpm` | pnpm binary the installer spawns |
 | `VIATE_TRUST_PROXY` | `loopback,uniquelocal` | Addresses allowed to set `X-Forwarded-For`. `false` ignores it. `true` trusts every hop |
@@ -87,7 +84,7 @@ EPay top-up is documented in `docs/payments.md`. Leaving every `VIATE_EPAY_*` va
 
 `GET /health` is always registered and returns `{ "status": "ok" }`.
 
-`GET /`, `GET /portal`, and `GET /admin` are registered only when a built admin `index.html` is loaded. Then `GET /` is a 302 to `/portal`, and `/portal` and `/admin` serve that UI. Without that UI, `GET /` is not a 302. `/api/portal` is the customer API and works without the admin password. `/api/admin` is the operator API.
+`GET /`, `GET /portal`, and `GET /admin` are registered only when a built admin `index.html` is loaded. Then `GET /` is a 302 to `/portal`; `/admin` serves the UI only to an authorized session and otherwise redirects to login. Without that UI, `GET /` is not a 302. `/api/portal` is the customer API and works without any administrator grants. `/api/admin` is the operator API.
 
 `/v1` routes:
 
@@ -185,7 +182,7 @@ A model alias maps one exact client `model` string onto another. `GET /api/admin
 
 ## Authentication
 
-`/v1` accepts `Authorization: Bearer <key>` or `x-api-key`. Admin and portal cookies do not authenticate `/v1`. A missing key, an unknown key, or a data directory with no client keys returns 401 `invalid api key`.
+`/v1` accepts `Authorization: Bearer <key>` or `x-api-key`. Web sessions do not authenticate `/v1` or change the Key's owner. A missing key, an unknown key, or a data directory with no client keys returns 401 `invalid api key`.
 
 `GET /api/portal/playground/models?keyId=` and `POST /api/portal/playground/chat/completions` use the portal session, same-origin check, and `X-Viate-Csrf` on the post. `keyId` must belong to the signed-in user; any other id is 404 `api key not found`. The chat route drops every field except `model` and `messages`, forces `stream: false`, and runs that body through the same `/v1/chat/completions` dispatch, including channel rules, prices, admission, settlement, and request logs. On `/portal/playground`, a successful response clears only the unedited submitted draft; failed responses and edits made while waiting leave the message field intact.
 
@@ -193,19 +190,57 @@ Customers create client keys at `/portal` (`POST /api/portal/keys`). A first-par
 
 The admin console opens resource pages in view mode. Use the relevant create or edit action to open a form for that operation. A save notice applies to the operation just completed, not to the next form. If prices were saved but the list could not be reloaded, use **Refresh view** rather than submitting again. In the customer portal, browsing available channels does not create a key. Select **Create API key** to issue one and copy its full value before closing the receipt; the list shows only its prefix.
 
-Without `VIATE_ADMIN_PASSWORD`, every `/api/admin` route returns 503:
+`/portal` and `/admin` use `/login` and the same customer email/password endpoint, `POST /api/auth/login`. `GET /api/auth/session` returns the customer, whether the account currently has administrator access (`canAdmin`), and the session's CSRF token. `POST /api/auth/logout` revokes the shared Web session. A granted customer can switch between their own Portal and Admin without signing in again. The server independently checks the current account status and grant on every protected management request. Login and customer create/update operations do not write grants. There is no public registration.
+
+When management is disabled, registered management APIs return 503 and management pages do not serve the console:
 
 ```json
 { "error": { "message": "admin management is disabled", "type": "viate_error" } }
 ```
 
-Admin and portal mutations need a same-origin request and an `X-Viate-Csrf` header. Login needs a same-origin request. The check compares `Origin` to `X-Forwarded-Proto` (or the request protocol) plus `Host`. A public HTTPS proxy must forward `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For`. `VIATE_TRUST_PROXY` defaults to `loopback,uniquelocal`, so a proxy on localhost or a private address can set the client IP and a public client cannot. A hop count is rejected: this Fastify version does not honor one. Set the value to the proxy's address when that proxy connects from a public IP, or `false` when nothing sits in front. Portal login is limited per client address and email. Admin login is limited per client address.
+Admin and portal mutations and Web logout need a same-origin request and an `X-Viate-Csrf` header for the current session. Login needs a same-origin request and is rate-limited per client address and email. The check compares `Origin` to `X-Forwarded-Proto` (or the request protocol) plus `Host`. A public HTTPS proxy must forward `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For`. `VIATE_TRUST_PROXY` defaults to `loopback,uniquelocal`, so a proxy on localhost or a private address can set the client IP and a public client cannot. A hop count is rejected: this Fastify version does not honor one. Set the value to the proxy's address when that proxy connects from a public IP, or `false` when nothing sits in front.
+
+Provider OAuth redirects use the pending transaction state, not the Web session cookie. Completing a pending Provider OAuth flow (redirect, manual exchange, or polling) can save connection credentials only if the initiating account is still active, granted administrator access, and using the same password version. Other administrators' grants do not authorize the transaction.
 
 Every client key belongs to a user. Portal keys are issued with `POST /api/portal/keys`. Bot keys are issued with `POST /api/service/users/:id/keys`. A key whose `userId` is missing is rejected with 403 `api key is not bound to a user`. `GET /api/portal/keys` adds `kind` (`client` or `bot`) and `managed` (`true` when an OAuth client owns the key). `DELETE /api/portal/keys/:id` returns 403 `managed key` for those keys. The portal shows a bot label and hides delete until the owning client is removed. Disabling a user revokes that user's OAuth tokens. A key with no `channelId` is not denied. A denied channel, a model outside that channel's rule, or a missing price for a requested model rejects before admission. Price lookup and admission run for every accepted key. A user can have at most `VIATE_USER_MAX_INFLIGHT` requests in flight (default 20). Each published connection can have at most `VIATE_CONNECTION_MAX_INFLIGHT` requests in flight (default 8), shared by every user. A full connection is skipped for the next published connection. The user cap, or every candidate connection being full, returns 429 `too many requests in flight` and does not call upstream. A connection cap hit refunds that request's in-flight count and reserve. Insufficient balance still returns 402 `insufficient balance`. A connection slot stays held until that response body is cancelled or read to the end, including a retryable failure and a failure forwarded to the client. Both counts clear on restart.
 
+### Administrator access
+
+Only a deployment operator with access to the server's SQLite data directory can grant or revoke access. A grant is bound to the existing customer ID, not to an email or credential in the environment. The command checks the ID against an expected email and refuses to grant to disabled accounts. Verify the operator's authorization and their control of the target account **before** granting; the command does not establish either fact.
+
+Run against the initialized data directory as the same OS user as the server. From the repository root, after building and starting the upgraded server:
+
+```bash
+export VIATE_DATA_DIR=/path/to/this/deployment/data
+node apps/server/dist/admin-access.js list
+node apps/server/dist/admin-access.js grant '<customer-id>' 'operator@example.com'
+node apps/server/dist/admin-access.js revoke '<customer-id>' 'operator@example.com'
+```
+
+In Compose, replace `node apps/server/dist/admin-access.js` with `docker compose exec -T server node dist/admin-access.js`; it uses the container's `/data`, not the host directory. `list` reports customer IDs, emails, status and stored grants. Grants and revocations do not require a restart. Disabling an account blocks its Web access on both sides; a disabled account can still have a stored grant. Use `revoke` to remove that grant independently of account status. Admin Web access cannot reset a granted account's password: the owner can change it from their own Portal with their current password. For recovery, revoke the affected grant before another authorized administrator resets the customer password, then verify the owner's control of the new credentials before regranting. If prior control of the credentials cannot be verified before an initial grant, require a password change or reset first. Do not grant if ownership cannot be verified.
+
+If the intended operator has no customer account, use the existing customer creation flow before upgrading or have a deployment operator create an ordinary account with `create-user <email> <name>`. This command takes the new customer's password from stdin, unchanged (8–200 characters, no CR or LF). It does not grant administrator access. For example, in Bash:
+
+```bash
+read -rs -p 'New customer password: ' customer_password
+printf '\n'
+printf '%s' "$customer_password" | node apps/server/dist/admin-access.js create-user 'operator@example.com' 'Operator'
+unset customer_password
+```
+
+Have the customer verify their own Portal login and take control of the password before granting access. Never put passwords in arguments, environment settings, or deployment notes.
+
+### Upgrade from separate portal and admin logins
+
+1. Rehearse on an isolated copy of the old data directory. Before cutting over, back up the full data directory (Docker: the `viate-data` volume) with the old instance stopped. Retain the prior image/build and its config for rollback. Reuse the data directory, not a new volume. Verify that active customers sign in with their existing credentials and keep the same IDs, balances, keys and channel assignments; disabled customers stay blocked.
+2. **If management was enabled:** Identify the intended operator from trusted deployment records and verify that the target customer has a working Portal login with credentials they control. Legacy data may contain a password set through an API that a browser password field cannot enter (CR/LF). If so, correct it through the old customer password reset flow before cutover, without changing the customer ID. Do not infer access from legacy configuration, email similarity, or which account was created first.
+3. Start the new version and use `list` to confirm the active account and exact ID, then `grant` as above. If the target is missing, ambiguous or disabled, or authorization cannot be verified, stop: do not fall back to another account. Resolve the match/status or obtain explicit approval before granting. For an enabled deployment, do not mark the cutover complete until the same original account signs in once, visits its Portal and a protected Admin page, performs a planned management write, and returns to its own Portal. If you cannot complete those checks, keep the old version in use or roll back the cutover.
+4. **If management was disabled and no new authorization exists:** Do not grant anyone. Verify that `/admin` does not serve the console, `GET /api/admin/users` returns 503, and ordinary Portal login still works.
+5. Remove `VIATE_ADMIN_PASSWORD`, `VIATE_ADMIN_EMAIL`, and `VIATE_ADMIN_ACCOUNT_PASSWORD` from deployment configuration; the server ignores them. Old Web cookies do not authenticate the new server; users sign in again. The old password-only `/api/admin/login` endpoint is gone. `/v1` credentials and OAuth/OIDC login are unchanged.
+
 ## Cookies
 
-Session cookies `viate_admin`, `viate_csrf`, `viate_user`, and `viate_user_csrf` are `HttpOnly`, `SameSite=Strict`, and not `Secure`. `Max-Age` is 12 hours. `Secure` is unset, so a browser will send these cookies on plain HTTP. Put a public deployment behind an HTTPS reverse proxy.
+`viate_web` is the shared Web session cookie. It is `HttpOnly`, `SameSite=Strict`, `Path=/`, and lasts up to 12 hours. HTTPS requests set `Secure`. Put a public deployment behind an HTTPS reverse proxy. Sessions are held in memory and do not survive restart. Changing or resetting a password invalidates all prior `viate_web` sessions for that account on the next protected request, including the session that submitted a password change. Sign in again with the new password. Revoking only the admin grant does not end the owner's Portal session, and none of these operations change API Key ownership.
 
 `viate_oauth` is a separate session used only to recognize a signed-in user at `GET /oauth/authorize`. It is `HttpOnly`, `SameSite=Lax`, `Path=/oauth`, and `Max-Age` is 12 hours. `Secure` is added only when the request is HTTPS, using the same `X-Forwarded-Proto` or protocol check as the same-origin comparison. The cookie is not sent to `/api/*` and does not authenticate those routes. It stays `Lax` so a cross-site visit to `/oauth/authorize` can include it; the Strict cookies above cannot.
 

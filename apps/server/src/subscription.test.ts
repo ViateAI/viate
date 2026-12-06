@@ -8,6 +8,7 @@ import { redactSource, type ListedPlugin } from "@viateai/plugin-manager";
 import type { ProviderHandler, SubscriptionResult } from "@viateai/sdk";
 import type { PluginOperator } from "./admin.js";
 import { buildApp, type App } from "./app.js";
+import { seedTestAdmin, testAdminAccount } from "./test-support.js";
 import { buildSubscriptionViews, createSubscriptionScheduler, usageLevel } from "./subscription.js";
 import { AdminStore } from "./store.js";
 
@@ -24,12 +25,11 @@ describe("subscription balances", () => {
   before(async () => {
     dataDir = await mkdtemp(join(tmpdir(), "viate-subscription-"));
     store = await AdminStore.open(dataDir);
+    seedTestAdmin(store);
     app = await buildApp({
       logger: false,
       pluginManager: new FakePlugins(),
       store,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       providers: [cursorProvider(async () => {
         calls += 1;
         if (mode === "throw") {
@@ -412,9 +412,9 @@ type Session = { cookie: string; csrf: string };
 async function login(app: App): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/admin/login",
+    url: "/api/auth/login",
     headers: { host: HOST, origin: ORIGIN },
-    payload: { password: "correct-horse" },
+    payload: testAdminAccount,
   });
   assert.equal(response.statusCode, 200);
   const setCookie = response.headers["set-cookie"];

@@ -1,35 +1,33 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
-export const SESSION_COOKIE = "viate_admin";
-export const CSRF_COOKIE = "viate_csrf";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
-export type SessionRecord = {
+export type SessionRecord<Subject = string> = {
   id: string;
   csrf: string;
   createdAt: number;
   expiresAt: number;
-  subject?: string;
+  subject: Subject;
 };
 
-export class SessionStore {
-  private readonly sessions = new Map<string, SessionRecord>();
+export class SessionStore<Subject = string> {
+  private readonly sessions = new Map<string, SessionRecord<Subject>>();
 
-  create(subject?: string): SessionRecord {
+  create(subject: Subject): SessionRecord<Subject> {
     this.purge();
     const now = Date.now();
-    const record: SessionRecord = {
+    const record: SessionRecord<Subject> = {
       id: randomBytes(32).toString("hex"),
       csrf: randomBytes(32).toString("hex"),
       createdAt: now,
       expiresAt: now + SESSION_TTL_MS,
-      ...(subject === undefined ? {} : { subject }),
+      subject,
     };
     this.sessions.set(record.id, record);
     return record;
   }
 
-  get(id: string | undefined): SessionRecord | null {
+  get(id: string | undefined): SessionRecord<Subject> | null {
     if (!id) {
       return null;
     }
@@ -94,8 +92,8 @@ export function cookieHeader(
   return `${name}=${encodeURIComponent(value)}; Path=${path}; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
-export function clearCookieHeader(name: string): string {
-  return `${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+export function clearCookieHeader(name: string, attributes?: { secure?: boolean }): string {
+  return cookieHeader(name, "", 0, attributes);
 }
 
 export function csrfEqual(expected: string, provided: string | undefined): boolean {

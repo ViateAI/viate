@@ -3,30 +3,21 @@ import { describe, it } from "node:test";
 import { loadConfig } from "./config.js";
 
 describe("loadConfig", () => {
-  it("reads server and admin settings", () => {
+  it("reads server defaults and overrides", () => {
     const config = loadConfig({
       HOST: "127.0.0.1",
       PORT: "4321",
       VIATE_DATA_DIR: "/tmp/viate-data",
-      VIATE_ADMIN_PASSWORD: "admin-secret",
     });
     assert.equal(config.host, "127.0.0.1");
     assert.equal(config.port, 4321);
     assert.equal(config.dataDir, "/tmp/viate-data");
-    assert.equal(config.adminEnabled, true);
-    assert.equal(config.adminPassword, "admin-secret");
     assert.equal(config.trustProxy, "loopback,uniquelocal");
     assert.equal(config.userMaxInflight, 20);
     assert.equal(config.connectionMaxInflight, 8);
     assert.equal(config.logPayloads, false);
     assert.equal(config.requestLogRetentionMs, 7 * 24 * 60 * 60 * 1000);
     assert.equal(config.publicUrl, null);
-  });
-
-  it("disables admin when no password is provided", () => {
-    const config = loadConfig({ VIATE_DATA_DIR: "/tmp/viate-data" });
-    assert.equal(config.adminPassword, null);
-    assert.equal(config.adminEnabled, false);
   });
 
   it("reads proxy, in-flight, payload, and retention overrides", () => {

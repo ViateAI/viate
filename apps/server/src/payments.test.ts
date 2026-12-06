@@ -335,7 +335,7 @@ type Session = { cookie: string; csrf: string };
 async function login(app: App, email: string): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/portal/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
     payload: { email, password: "password1" },
   });

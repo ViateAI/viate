@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -11,7 +11,8 @@ import {
   type ProxyEndpointType,
 } from "./endpoints.js";
 import { decryptSecret, encryptSecret, loadOrCreateCredentialKey } from "./crypto.js";
-import { hashPassword, verifyPassword } from "./passwords.js";
+import { canonicalEmail, hashPassword, verifyPassword } from "./passwords.js";
+import { createUserRow, migrateAdminGrants, normalizeName, normalizePassword } from "./accounts.js";
 import {
   applyChannelRatio,
   channelMatchesModel,
@@ -746,6 +747,7 @@ export class AdminStore {
     migrateSubscription(db);
     migrateConnectionSettings(db);
     migrateUsers(db);
+    migrateAdminGrants(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS user_balance_holds (
         request_id TEXT PRIMARY KEY,
@@ -816,30 +818,44 @@ export class AdminStore {
     return created;
   }
 
-  putCredentials(id: string, credentials: unknown, displayLabel?: string): StoredConnection {
+  putCredentials(id: string, credentials: unknown, displayLabel?: string, initiator?: WebSessionSubject): StoredConnection {
     const existing = this.requireRow(id);
     const now = new Date().toISOString();
     const enc = encryptSecret(this.key, JSON.stringify(credentials ?? null));
     const label = displayLabel?.trim() ? displayLabel.trim() : existing.display_label;
-    this.db
-      .prepare(
-        `UPDATE connections
-         SET credentials_enc = ?, display_label = ?, keepalive_status = 'idle', keepalive_error = NULL, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(enc, label, now, id);
+    this.updateConnection(
+      `UPDATE connections
+       SET credentials_enc = ?, display_label = ?, keepalive_status = 'idle', keepalive_error = NULL, updated_at = ?
+       WHERE id = ?`,
+      initiator, enc, label, now, id,
+    );
     const updated = this.requireConnection(id);
     this.notifyCredentialsChanged(id);
     return updated;
   }
 
-  setDisplayLabel(id: string, displayLabel: string): StoredConnection {
+  setDisplayLabel(id: string, displayLabel: string, initiator?: WebSessionSubject): StoredConnection {
     this.requireRow(id);
     const label = displayLabel.trim() || null;
-    this.db
-      .prepare("UPDATE connections SET display_label = ?, updated_at = ? WHERE id = ?")
-      .run(label, new Date().toISOString(), id);
+    this.updateConnection(
+      "UPDATE connections SET display_label = ?, updated_at = ? WHERE id = ?",
+      initiator, label, new Date().toISOString(), id,
+    );
     return this.requireConnection(id);
+  }
+
+  private updateConnection(sql: string, initiator: WebSessionSubject | undefined, ...values: SQLInputValue[]): void {
+    if (!initiator) {
+      this.db.prepare(sql).run(...values);
+      return;
+    }
+    // The operator CLI uses another SQLite connection. Authorize in the write itself,
+    // not in a separate read that can become stale before the update acquires the lock.
+    const { changes } = this.db.prepare(`${sql} AND EXISTS (${ACTIVE_ADMIN_SUBJECT})`)
+      .run(...values, initiator.userId, initiator.passwordVersion);
+    if (changes === 0) {
+      throw Object.assign(new Error("admin access required"), { statusCode: 403 });
+    }
   }
 
   setConnectionSettings(id: string, settings: Record<string, unknown> | null): StoredConnection {
@@ -2447,26 +2463,7 @@ export class AdminStore {
   }
 
   createUser(input: { email: string; name: string; password: string }): GatewayUser {
-    const email = normalizeEmail(input.email);
-    const name = normalizeName(input.name);
-    const password = normalizePassword(input.password);
-    const now = new Date().toISOString();
-    const id = crypto.randomUUID();
-    try {
-      this.db
-        .prepare(
-          `INSERT INTO users (
-            id, email, name, password_hash, status, balance_nano, inflight, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, 'active', 0, 0, ?, ?)`,
-        )
-        .run(id, email, name, hashPassword(password), now, now);
-    } catch (error) {
-      if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
-        throw Object.assign(new Error("email already exists"), { statusCode: 409 });
-      }
-      throw error;
-    }
-    return this.requireUser(id);
+    return this.requireUser(createUserRow(this.db, input));
   }
 
   listUsers(): GatewayUser[] {
@@ -2477,6 +2474,25 @@ export class AdminStore {
   getUser(id: string): GatewayUser | null {
     const row = this.db.prepare("SELECT * FROM users WHERE id = ?").get(id) as UserRow | undefined;
     return row ? this.toUser(row) : null;
+  }
+
+  getWebUser({ userId, passwordVersion }: WebSessionSubject): { user: GatewayUser; canAdmin: boolean } | null {
+    const row = this.db.prepare(`
+      SELECT users.*, EXISTS (SELECT 1 FROM admin_grants WHERE user_id = users.id) AS admin_granted
+      FROM users WHERE id = ? AND password_version = ?
+    `).get(userId, passwordVersion) as (UserRow & { admin_granted: number }) | undefined;
+    if (!row) return null;
+    return { user: this.toUser(row), canAdmin: row.status === "active" && row.admin_granted === 1 };
+  }
+
+  hasActiveAdmin(): boolean {
+    return this.db.prepare(`
+      SELECT 1 FROM admin_grants JOIN users ON users.id = user_id WHERE users.status = 'active' LIMIT 1
+    `).get() !== undefined;
+  }
+
+  isActiveAdmin({ userId, passwordVersion }: WebSessionSubject): boolean {
+    return this.db.prepare(ACTIVE_ADMIN_SUBJECT).get(userId, passwordVersion) !== undefined;
   }
 
   updateUser(id: string, patch: { name?: string; status?: string; password?: string }): GatewayUser {
@@ -2491,9 +2507,16 @@ export class AdminStore {
     }
     const now = new Date().toISOString();
     if (patch.password !== undefined) {
-      this.db
-        .prepare("UPDATE users SET name = ?, status = ?, password_hash = ?, updated_at = ? WHERE id = ?")
+      // A Web password reset must not let one operator take over another granted identity.
+      // Check in the UPDATE itself so a concurrent ops grant cannot race with a reset.
+      const { changes } = this.db.prepare(`
+        UPDATE users SET name = ?, status = ?, password_hash = ?, password_version = password_version + 1, updated_at = ?
+        WHERE id = ? AND NOT EXISTS (SELECT 1 FROM admin_grants WHERE user_id = users.id)
+      `)
         .run(name, status, hashPassword(normalizePassword(patch.password)), now, id);
+      if (changes === 0) {
+        throw Object.assign(new Error("administrator password resets require deployment access; use your Portal to change your own password"), { statusCode: 403 });
+      }
     } else {
       this.db.prepare("UPDATE users SET name = ?, status = ?, updated_at = ? WHERE id = ?").run(name, status, now, id);
     }
@@ -2506,6 +2529,15 @@ export class AdminStore {
   }
 
   authenticateUser(email: string, password: string): GatewayUser {
+    return this.toUser(this.authenticateUserRow(email, password));
+  }
+
+  authenticateWebUser(email: string, password: string): WebSessionSubject {
+    const row = this.authenticateUserRow(email, password);
+    return { userId: row.id, passwordVersion: row.password_version };
+  }
+
+  private authenticateUserRow(email: string, password: string): UserRow {
     const canonical = canonicalEmail(email);
     const row = canonical
       ? (this.db.prepare("SELECT * FROM users WHERE email = ?").get(canonical) as UserRow | undefined)
@@ -2517,7 +2549,7 @@ export class AdminStore {
     if (row.status !== "active") {
       throw Object.assign(new Error("user disabled"), { statusCode: 403 });
     }
-    return this.toUser(row);
+    return row;
   }
 
   changeUserPassword(id: string, currentPassword: string, newPassword: string): void {
@@ -2526,9 +2558,13 @@ export class AdminStore {
       throw Object.assign(new Error("invalid password"), { statusCode: 401 });
     }
     const next = normalizePassword(newPassword);
-    this.db
-      .prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
-      .run(hashPassword(next), new Date().toISOString(), id);
+    const { changes } = this.db.prepare(`
+      UPDATE users SET password_hash = ?, password_version = password_version + 1, updated_at = ?
+      WHERE id = ? AND password_version = ? AND status = 'active'
+    `).run(hashPassword(next), new Date().toISOString(), id, row.password_version);
+    if (changes === 0) {
+      throw Object.assign(new Error("account credentials or status changed; sign in again"), { statusCode: 409 });
+    }
   }
 
   grantUsd(userId: string, usd: string, note?: string | null): { user: GatewayUser; entry: LedgerEntry } {
@@ -3953,6 +3989,7 @@ function migrateUsers(db: DatabaseSync): void {
       email TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
+      password_version INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active',
       balance_nano INTEGER NOT NULL DEFAULT 0,
       inflight INTEGER NOT NULL DEFAULT 0,
@@ -3997,6 +4034,9 @@ function migrateUsers(db: DatabaseSync): void {
   const userColumns = db.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
   if (!userColumns.some((column) => column.name === "balance_nano")) {
     db.exec("ALTER TABLE users ADD COLUMN balance_nano INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!userColumns.some((column) => column.name === "password_version")) {
+    db.exec("ALTER TABLE users ADD COLUMN password_version INTEGER NOT NULL DEFAULT 0");
   }
   const overrideColumns = db.prepare("PRAGMA table_info(model_price_overrides)").all() as Array<{ name: string }>;
   if (!overrideColumns.some((column) => column.name === "per_request_nano")) {
@@ -4416,13 +4456,19 @@ function isStoredCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export type WebSessionSubject = { userId: string; passwordVersion: number };
+
+const ACTIVE_ADMIN_SUBJECT = `
+  SELECT 1 FROM admin_grants JOIN users ON users.id = user_id
+  WHERE users.id = ? AND users.password_version = ? AND users.status = 'active'
+`;
 
 type UserRow = {
   id: string;
   email: string;
   name: string;
   password_hash: string;
+  password_version: number;
   status: string;
   balance_nano: number | bigint;
   inflight: number | bigint;
@@ -4459,37 +4505,6 @@ type LedgerRow = {
   note: string | null;
   created_at: string;
 };
-
-function normalizeEmail(email: string): string {
-  const normalized = canonicalEmail(email);
-  if (!normalized) {
-    throw Object.assign(new Error("invalid email"), { statusCode: 400 });
-  }
-  return normalized;
-}
-
-function canonicalEmail(email: string): string | null {
-  const normalized = email.trim().toLowerCase();
-  if (normalized.length === 0 || normalized.length > 254 || !EMAIL_PATTERN.test(normalized)) {
-    return null;
-  }
-  return normalized;
-}
-
-function normalizeName(name: string): string {
-  const trimmed = name.trim();
-  if (trimmed.length < 1 || trimmed.length > 80) {
-    throw Object.assign(new Error("name must be 1..80 characters"), { statusCode: 400 });
-  }
-  return trimmed;
-}
-
-function normalizePassword(password: string): string {
-  if (password.length < 8 || password.length > 200) {
-    throw Object.assign(new Error("password must be 8..200 characters"), { statusCode: 400 });
-  }
-  return password;
-}
 
 function cleanLedgerNote(note: string | null | undefined): string | null {
   if (note === undefined || note === null) {

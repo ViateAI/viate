@@ -331,29 +331,32 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
-export async function login(password: string): Promise<void> {
-  const result = await api<{ csrf: string }>("/api/admin/login", {
+export type WebIdentity = { user: GatewayUser; canAdmin: boolean };
+type WebSession = WebIdentity & { csrf: string };
+
+export async function login(email: string, password: string): Promise<WebIdentity> {
+  const { csrf, ...identity } = await api<WebSession>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ email, password }),
   });
-  setCsrf(result.csrf);
+  setCsrf(csrf);
+  return identity;
 }
 
 export async function logout(): Promise<void> {
-  await api("/api/admin/logout", { method: "POST" });
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch (error) {
+    if (!isApiError(error) || error.status !== 401) throw error;
+  }
   setCsrf(null);
 }
 
-export async function loadSession(): Promise<boolean> {
+export async function loadSession(): Promise<WebSession | null> {
   try {
-    const result = await api<{ authenticated: boolean; csrf: string }>("/api/admin/session");
-    setCsrf(result.csrf);
-    return true;
+    return await api<WebSession>("/api/auth/session");
   } catch (error) {
-    if (isApiError(error) && error.status === 401) {
-      setCsrf(null);
-      return false;
-    }
+    if (isApiError(error) && (error.status === 401 || error.status === 403)) return null;
     throw error;
   }
 }

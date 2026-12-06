@@ -1,5 +1,4 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { timingSafeEqual } from "node:crypto";
 import {
   redactInstallerOutput,
   redactSource,
@@ -9,22 +8,14 @@ import {
 import type {
   AuthMethod,
   ConnectionSettingField,
+  CredentialsWrite,
   OAuthStartResult,
   ProviderHandler,
 } from "@viateai/sdk";
 import { buildSubscriptionViews, type SubscriptionScheduler } from "./subscription.js";
 import { VIATE_DEFAULT_ENDPOINT_TYPES, type ProxyEndpointType } from "./endpoints.js";
-import {
-  CSRF_COOKIE,
-  SESSION_COOKIE,
-  SessionStore,
-  clearCookieHeader,
-  cookieHeader,
-  csrfEqual,
-  parseCookies,
-} from "./sessions.js";
+import { authError, headerValue, verifyWebWrite, type WebAuth } from "./web-auth.js";
 import { registerOAuthClientRoutes } from "./oauth.js";
-import { LoginRateLimiter } from "./rate-limit.js";
 import { readRequestPayload, type RequestLogRecorder } from "./request-logs.js";
 import type { ModelPriceLookup } from "./chat.js";
 import { formatUsd } from "./money.js";
@@ -36,6 +27,7 @@ import type {
   RequestLogOutcome,
   RequestLogRangeQuery,
   RequestLogStatsWindow,
+  WebSessionSubject,
 } from "./store.js";
 
 export type PluginOperator = {
@@ -81,42 +73,57 @@ export type PluginOperationResult = {
 };
 
 export type AdminRouteOptions = {
-  enabled: boolean;
-  password: string | null;
+  webAuth: WebAuth;
   pluginManager: PluginOperator;
   store: AdminStore;
   providers: ProviderHandler[];
   pluginFailures: PluginLoadFailure[];
-  sessions?: SessionStore;
   requestLogs?: RequestLogRecorder;
   subscriptions?: SubscriptionScheduler;
   modelPrices?: ModelPriceLookup;
 };
 
-const SESSION_MAX_AGE = 12 * 60 * 60;
 const CORE_TIMEOUT_MS = 10 * 60 * 1_000;
-const MUTATING: Record<string, true> = {
-  POST: true,
-  PUT: true,
-  PATCH: true,
-  DELETE: true,
+const ADMIN_SUBJECT = Symbol("adminSubject");
+
+type PendingOAuth = {
+  providerId: string;
+  state: string;
+  initiator: WebSessionSubject;
+  session?: unknown;
 };
 
 export async function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOptions): Promise<void> {
-  const sessions = options.sessions ?? new SessionStore();
-  const limiter = new LoginRateLimiter();
   const providers = new Map(options.providers.map((provider) => [provider.id, provider]));
-  const pendingOAuth = new Map<string, {
-    providerId: string;
-    state: string;
-    session?: unknown;
-  }>();
+  const pendingOAuth = new Map<string, PendingOAuth>();
+  app.decorateRequest(ADMIN_SUBJECT, null);
+
+  function requireActiveOAuth(connectionId: string, pending: PendingOAuth) {
+    if (pendingOAuth.get(connectionId) !== pending) throw inputError("no pending OAuth flow");
+    if (!options.store.isActiveAdmin(pending.initiator)) {
+      pendingOAuth.delete(connectionId);
+      throw Object.assign(new Error("admin access required"), { statusCode: 403 });
+    }
+  }
+
+  function completePendingOAuth(connectionId: string, pending: PendingOAuth, result: CredentialsWrite) {
+    if (pendingOAuth.get(connectionId) !== pending) throw inputError("no pending OAuth flow");
+    pendingOAuth.delete(connectionId);
+    const stored = options.store.getConnection(connectionId);
+    return options.store.putCredentials(
+      connectionId,
+      result.credentials,
+      stored ? preservedOAuthLabel(stored, result.displayLabel) : result.displayLabel,
+      pending.initiator,
+    );
+  }
 
   async function exchangePendingOAuth(
     connectionId: string,
-    pending: { providerId: string; state: string; session?: unknown },
+    pending: PendingOAuth,
     code: string | undefined,
   ) {
+    requireActiveOAuth(connectionId, pending);
     const provider = providers.get(pending.providerId);
     if (!provider?.exchangeOAuth) {
       throw inputError("provider does not support OAuth callback");
@@ -128,82 +135,24 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       state: pending.state,
       session: pending.session,
     });
-    pendingOAuth.delete(connectionId);
-    const stored = options.store.getConnection(connectionId);
-    return options.store.putCredentials(
-      connectionId,
-      result.credentials,
-      stored ? preservedOAuthLabel(stored, result.displayLabel) : result.displayLabel,
-    );
+    return completePendingOAuth(connectionId, pending, result);
   }
 
   app.addHook("preHandler", async (request, reply) => {
-    if (!request.url.startsWith("/api/admin")) {
+    reply.header("cache-control", "no-store");
+    // The provider redirect carries a pending transaction state, not a Web session.
+    if (request.method === "GET" && request.routeOptions.url === "/api/admin/oauth/callback") {
+      if (!options.webAuth.adminAvailable()) return authError(reply, 503, "admin management is disabled");
       return;
     }
-    if (!options.enabled || !options.password) {
-      return reply.code(503).send({ error: { message: "admin management is disabled", type: "viate_error" } });
+    const identity = options.webAuth.identify(request);
+    if (!identity?.canAdmin && !options.webAuth.adminAvailable()) {
+      return authError(reply, 503, "admin management is disabled");
     }
-
-    const isLogin = request.method === "POST" && request.url.split("?")[0] === "/api/admin/login";
-    if (isLogin) {
-      if (!sameOrigin(request)) {
-        return reply.code(403).send({ error: { message: "invalid origin", type: "viate_error" } });
-      }
-      return;
-    }
-
-    const isOAuthCallback =
-      request.method === "GET" && request.url.split("?")[0] === "/api/admin/oauth/callback";
-    if (isOAuthCallback) {
-      return;
-    }
-
-    const cookies = parseCookies(request.headers.cookie);
-    const session = sessions.get(cookies[SESSION_COOKIE]);
-    if (!session) {
-      return reply.code(401).send({ error: { message: "unauthorized", type: "viate_error" } });
-    }
-    if (MUTATING[request.method]) {
-      if (!sameOrigin(request)) {
-        return reply.code(403).send({ error: { message: "invalid origin", type: "viate_error" } });
-      }
-      const headerToken = headerValue(request.headers["x-viate-csrf"]);
-      if (!csrfEqual(session.csrf, headerToken)) {
-        return reply.code(403).send({ error: { message: "invalid csrf token", type: "viate_error" } });
-      }
-    }
-    (request as FastifyRequest & { adminSession: typeof session }).adminSession = session;
-  });
-
-  app.post("/api/admin/login", async (request, reply) => {
-    const key = request.ip || "unknown";
-    const limited = limiter.consume(key);
-    if (!limited.allowed) {
-      reply.header("retry-after", String(limited.retryAfterSeconds));
-      return reply.code(429).send({ error: { message: "too many login attempts", type: "viate_error" } });
-    }
-    const body = asRecord(request.body);
-    const password = typeof body.password === "string" ? body.password : "";
-    if (!passwordMatches(options.password ?? "", password)) {
-      return reply.code(401).send({ error: { message: "invalid password", type: "viate_error" } });
-    }
-    limiter.reset(key);
-    const session = sessions.create();
-    setSessionCookies(reply, session.id, session.csrf);
-    return { ok: true, csrf: session.csrf };
-  });
-
-  app.post("/api/admin/logout", async (request, reply) => {
-    const cookies = parseCookies(request.headers.cookie);
-    sessions.revoke(cookies[SESSION_COOKIE]);
-    reply.header("set-cookie", [clearCookieHeader(SESSION_COOKIE), clearCookieHeader(CSRF_COOKIE)]);
-    return { ok: true };
-  });
-
-  app.get("/api/admin/session", async (request) => {
-    const session = (request as FastifyRequest & { adminSession: { csrf: string } }).adminSession;
-    return { authenticated: true, csrf: session.csrf };
+    if (!identity) return authError(reply, 401, "unauthorized");
+    if (!identity.canAdmin) return authError(reply, 403, "admin access required");
+    if (!verifyWebWrite(request, reply, identity.session)) return reply;
+    request.setDecorator(ADMIN_SUBJECT, identity.session.subject);
   });
 
   app.get("/api/admin/plugins", async () => {
@@ -439,6 +388,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
 
   app.post("/api/admin/connections/:id/oauth/start", async (request, reply) => {
     const { id } = request.params as { id: string };
+    const initiator = request.getDecorator<WebSessionSubject>(ADMIN_SUBJECT);
     const stored = options.store.getConnection(id);
     if (!stored) {
       return reply.code(404).send({ error: { message: "connection not found", type: "viate_error" } });
@@ -466,11 +416,14 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
         callbackUrl,
       });
       if (typeof body.displayLabel === "string" && body.displayLabel.trim()) {
-        options.store.setDisplayLabel(id, body.displayLabel);
+        options.store.setDisplayLabel(id, body.displayLabel, initiator);
+      } else if (!options.store.isActiveAdmin(initiator)) {
+        return authError(reply, 403, "admin access required");
       }
       pendingOAuth.set(id, {
         providerId: stored.providerId,
         state,
+        initiator,
         ...(started.session === undefined ? {} : { session: started.session }),
       });
       return publicOAuthStart(started);
@@ -491,20 +444,17 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       return reply.code(400).send({ error: { message: "provider does not support OAuth polling", type: "viate_error" } });
     }
     try {
+      requireActiveOAuth(id, pending);
       const result = await provider.pollOAuth({
         connectionId: id,
         credentials: options.store.getCredentials(id),
         session: pending.session,
       });
       if (result.type === "complete") {
-        pendingOAuth.delete(id);
-        const connection = options.store.putCredentials(
-          id,
-          result.credentials,
-          preservedOAuthLabel(stored, result.displayLabel),
-        );
+        const connection = completePendingOAuth(id, pending, result);
         return { type: "complete", connection };
       }
+      requireActiveOAuth(id, pending);
       if (result.type === "failed") {
         pendingOAuth.delete(id);
       }
@@ -514,7 +464,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     }
   });
 
-  app.get("/api/admin/oauth/callback", async (request, reply) => {
+  app.get("/api/admin/oauth/callback", { exposeHeadRoute: false }, async (request, reply) => {
     const query = request.query as { code?: string; state?: string };
     const match = [...pendingOAuth.entries()].find(([, pending]) => pending.state === query.state);
     if (!query.state || !match) {
@@ -735,9 +685,10 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
 
   app.post("/api/admin/users", async (request, reply) => {
     const body = asRecord(request.body);
+    const email = typeof body.email === "string" ? body.email : "";
     try {
       const user = options.store.createUser({
-        email: typeof body.email === "string" ? body.email : "",
+        email,
         name: typeof body.name === "string" ? body.name : "",
         password: typeof body.password === "string" ? body.password : "",
       });
@@ -1173,51 +1124,6 @@ function validateConnectionSettings(
     settings[key] = entry;
   }
   return settings;
-}
-
-function passwordMatches(expected: string, provided: string): boolean {
-  const a = Buffer.from(expected);
-  const b = Buffer.from(provided);
-  if (a.length !== b.length) {
-    return false;
-  }
-  return timingSafeEqual(a, b);
-}
-
-export function sameOrigin(request: FastifyRequest): boolean {
-  const origin = headerValue(request.headers.origin);
-  const host = headerValue(request.headers.host);
-  if (!host) {
-    return false;
-  }
-  const proto = headerValue(request.headers["x-forwarded-proto"]) ?? (request.protocol || "http");
-  const expected = `${proto}://${host}`;
-  if (origin) {
-    return origin === expected;
-  }
-  const referer = headerValue(request.headers.referer);
-  if (!referer) {
-    return false;
-  }
-  try {
-    return new URL(referer).origin === expected;
-  } catch {
-    return false;
-  }
-}
-
-function setSessionCookies(reply: FastifyReply, sessionId: string, csrf: string): void {
-  reply.header("set-cookie", [
-    cookieHeader(SESSION_COOKIE, sessionId, SESSION_MAX_AGE),
-    cookieHeader(CSRF_COOKIE, csrf, SESSION_MAX_AGE),
-  ]);
-}
-
-function headerValue(value: string | string[] | undefined): string | undefined {
-  if (Array.isArray(value)) {
-    return value[0];
-  }
-  return value;
 }
 
 const CATALOG_PRICE_LIMIT_DEFAULT = 50;

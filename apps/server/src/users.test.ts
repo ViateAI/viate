@@ -8,6 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { parseOpenAIChatUsage, type JsonPostRequest, type ProviderConnection, type ProviderHandler } from "@viateai/sdk";
 import type { PluginOperator } from "./admin.js";
 import { buildApp, type App } from "./app.js";
+import { seedTestAdmin, testAdminAccount } from "./test-support.js";
 import { loadConfig } from "./config.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { connectionInflightCount, resetRoutingStateForTests } from "./routing.js";
@@ -478,13 +479,12 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
       );
     });
     enablePublished(store, { baseUrl: upstream.url, apiKey: "env-key" });
+    seedTestAdmin(store);
     app = await buildApp({
       logger: false,
       pluginManager: emptyPlugins(),
       providers: [billingProvider()],
       store,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       modelPrices: demoModelPrices(),
     });
   });
@@ -571,7 +571,7 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
 
     const wrong = await app.inject({
       method: "POST",
-      url: "/api/portal/login",
+      url: "/api/auth/login",
       headers: originHeaders(),
       payload: { email: "portal-a@example.com", password: "nope-nope" },
     });
@@ -580,7 +580,7 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
     const login = await loginPortal(app, "portal-a@example.com", "password1");
     const seen = await app.inject({
       method: "GET",
-      url: "/api/portal/session",
+      url: "/api/auth/session",
       headers: { cookie: login.cookie },
     });
     assert.equal(seen.statusCode, 200);
@@ -623,7 +623,7 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
     assert.equal(disabled.statusCode, 200);
     const blocked = await app.inject({
       method: "POST",
-      url: "/api/portal/login",
+      url: "/api/auth/login",
       headers: originHeaders(),
       payload: { email: "portal-a@example.com", password: "password1" },
     });
@@ -796,8 +796,6 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
       pluginManager: emptyPlugins(),
       providers: [billingProvider()],
       store: cacheStore,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       modelPrices: {
         ready: true,
         lookup(modelId: string) {
@@ -862,8 +860,6 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
       pluginManager: emptyPlugins(),
       providers: [billingProvider()],
       store: tierStore,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       modelPrices: {
         ready: true,
         lookup(modelId: string) {
@@ -965,8 +961,6 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
       pluginManager: emptyPlugins(),
       providers: [billingProvider()],
       store: capped,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       modelPrices: demoModelPrices(),
       userMaxInflight: 1,
     });
@@ -1538,8 +1532,6 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
       pluginManager: emptyPlugins(),
       providers: [billingProvider()],
       store: coldStore,
-      adminPassword: "correct-horse",
-      adminEnabled: true,
       modelPrices: { ready: false, lookup: () => null },
     });
     try {
@@ -1580,8 +1572,6 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
       pluginManager: emptyPlugins(),
       providers: [billingProvider()],
       store: openStore,
-      adminPassword: null,
-      adminEnabled: false,
     });
     try {
       const response = await openApp.inject({
@@ -1608,8 +1598,6 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
       logger: false,
       pluginManager: emptyPlugins(),
       store: openStore,
-      adminPassword: null,
-      adminEnabled: false,
     });
     try {
       const admin = await openApp.inject({ method: "GET", url: "/api/admin/users" });
@@ -1833,9 +1821,9 @@ type Session = { cookie: string; csrf: string; user: { id: string; email: string
 async function loginAdmin(app: App): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/admin/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
-    payload: { password: "correct-horse" },
+    payload: testAdminAccount,
   });
   assert.equal(response.statusCode, 200);
   return { cookie: cookieHeader(response.headers["set-cookie"]), csrf: response.json().csrf as string, user: { id: "", email: "" } };
@@ -1844,14 +1832,14 @@ async function loginAdmin(app: App): Promise<Session> {
 async function loginPortal(app: App, email: string, password: string): Promise<Session> {
   const response = await app.inject({
     method: "POST",
-    url: "/api/portal/login",
+    url: "/api/auth/login",
     headers: originHeaders(),
     payload: { email, password },
   });
   assert.equal(response.statusCode, 200);
   const cookies = response.headers["set-cookie"];
   const joined = Array.isArray(cookies) ? cookies.join("\n") : String(cookies ?? "");
-  assert.match(joined, /viate_user=/);
+  assert.match(joined, /viate_web=/);
   assert.match(joined, /HttpOnly/i);
   assert.match(joined, /SameSite=Strict/i);
   return {

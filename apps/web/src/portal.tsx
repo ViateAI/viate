@@ -3,7 +3,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   api,
   isApiError,
-  setCsrf,
   type ClientApiKey,
   type GatewayUser,
   type LedgerEntry,
@@ -20,6 +19,7 @@ import { formatCount, formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
 import { m } from "./paraglide/messages.js";
 import { PlaygroundPage } from "./playground";
+import { loginPath, useWebLogout, WebRedirect } from "./web-login";
 
 type PortalUsage = {
   user: GatewayUser;
@@ -78,135 +78,12 @@ function pageDescription(page: PortalPage): string {
   return m.portal_keys_hint();
 }
 
-export function PortalApp() {
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
-  if (path === "/portal/oauth-login") {
-    return <OAuthLoginPage />;
-  }
-  return <PortalSession />;
+export function PortalApp({ initialUser, canAdmin }: { initialUser: GatewayUser; canAdmin: boolean }) {
+  const [user, setUser] = useState(initialUser);
+  return <PortalHome user={user} onUser={setUser} canAdmin={canAdmin} />;
 }
 
-function PortalSession() {
-  const [ready, setReady] = useState(false);
-  const [user, setUser] = useState<GatewayUser | null>(null);
-  const [bootError, setBootError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api<{ authenticated: boolean; csrf: string; user: GatewayUser }>("/api/portal/session")
-      .then((result) => {
-        if (cancelled) return;
-        setCsrf(result.csrf);
-        setUser(result.user);
-        setReady(true);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setCsrf(null);
-        if (isApiError(error) && error.status === 401) {
-          setUser(null);
-        } else {
-          setBootError(isApiError(error) ? error.message : m.error_load_session());
-        }
-        setReady(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (!ready) {
-    return <p className="empty">{m.portal_loading()}</p>;
-  }
-  if (bootError) {
-    return (
-      <div className="login-screen">
-        <main className="login">
-          <div className="login-locale"><LocaleSwitch /></div>
-          <h1>{m.portal_boot_title()}</h1>
-          <p className="banner error">{bootError}</p>
-        </main>
-      </div>
-    );
-  }
-  if (!user) {
-    return <PortalLogin onLoggedIn={setUser} />;
-  }
-  return <PortalHome user={user} onUser={setUser} onLoggedOut={() => setUser(null)} />;
-}
-
-function PortalLogin({ onLoggedIn }: { onLoggedIn: (user: GatewayUser) => void }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  return (
-    <div className="login-screen">
-      <main className="login">
-        <div className="login-locale"><LocaleSwitch /></div>
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">V</span>
-          <div>
-            <div className="brand-name">Viate</div>
-            <div className="brand-sub">{m.portal_brand()}</div>
-          </div>
-        </div>
-        <h1>{m.portal_login_title()}</h1>
-        <p className="meta">{m.portal_login_subtitle()}</p>
-        <form
-          className="form"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            setBusy(true);
-            setError(null);
-            try {
-              const result = await api<{ csrf: string; user: GatewayUser }>("/api/portal/login", {
-                method: "POST",
-                body: JSON.stringify({ email, password }),
-              });
-              setCsrf(result.csrf);
-              onLoggedIn(result.user);
-            } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_login());
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <label>
-            {m.label_email()}
-            <input
-              type="email"
-              name="email"
-              autoComplete="username"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              required
-            />
-          </label>
-          <label>
-            {m.label_password()}
-            <input
-              type="password"
-              name="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-            />
-          </label>
-          {error ? <p className="banner error" role="alert">{error}</p> : null}
-          <button className="primary" type="submit" disabled={busy}>
-            {busy ? m.busy_signing_in() : m.action_sign_in()}
-          </button>
-        </form>
-      </main>
-    </div>
-  );
-}
-
-function OAuthLoginPage() {
+export function OAuthLoginPage() {
   const requested = new URLSearchParams(window.location.search).get("return") ?? "";
   const clientId = requested.startsWith("/oauth/authorize?")
     ? new URLSearchParams(requested.slice("/oauth/authorize?".length)).get("client_id") ?? ""
@@ -287,11 +164,11 @@ function OAuthLoginPage() {
 function PortalHome({
   user,
   onUser,
-  onLoggedOut,
+  canAdmin,
 }: {
   user: GatewayUser;
   onUser: (user: GatewayUser) => void;
-  onLoggedOut: () => void;
+  canAdmin: boolean;
 }) {
   const [page, setPage] = useState<PortalPage>(pageFromLocation);
 
@@ -311,15 +188,7 @@ function PortalHome({
     setPage(next);
   }
 
-  async function logout() {
-    try {
-      await api("/api/portal/logout", { method: "POST" });
-    } catch {
-      // A disabled account still leaves the console.
-    }
-    setCsrf(null);
-    onLoggedOut();
-  }
+  const exit = useWebLogout(location.pathname + location.search);
 
   return (
     <div className="app-shell portal-shell">
@@ -336,7 +205,7 @@ function PortalHome({
           <PortalNav page={page} onNavigate={openPage} />
         </nav>
         <div className="sidebar-footer">
-          <button className="ghost" type="button" onClick={() => void logout()}>
+          <button className="ghost" type="button" disabled={exit.busy} onClick={exit.signOut}>
             {m.action_log_out()}
           </button>
         </div>
@@ -352,12 +221,14 @@ function PortalHome({
           </div>
           <div className="topbar-actions">
             {page === "account" ? null : <BalanceChip balance={user.balanceUsd} />}
+            {canAdmin ? <a className="console-link" href="/admin">{m.web_open_admin()}</a> : null}
             <LocaleSwitch />
-            <button className="logout-mobile ghost" type="button" onClick={() => void logout()}>
+            <button className="logout-mobile ghost" type="button" disabled={exit.busy} onClick={exit.signOut}>
               {m.action_log_out()}
             </button>
           </div>
         </div>
+        {exit.error ? <p className="banner error" role="alert">{exit.error}</p> : null}
         {page === "keys" ? <KeysPanel /> : null}
         {page === "playground" ? <PlaygroundPage /> : null}
         {page === "activity" ? <ActivityPage onUser={onUser} /> : null}
@@ -400,8 +271,8 @@ function BalanceChip({ balance }: { balance: string }) {
 
 function AccountPage({ user, onUser }: { user: GatewayUser; onUser: (user: GatewayUser) => void }) {
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordChanged, setPasswordChanged] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -417,9 +288,13 @@ function AccountPage({ user, onUser }: { user: GatewayUser; onUser: (user: Gatew
     };
   }, [onUser]);
 
+  // Wait for the editor to close and remove its unsaved-draft navigation guard.
+  if (passwordChanged && !changingPassword) {
+    return <WebRedirect to={`${loginPath(location.pathname + location.search)}&passwordChanged=1`} />;
+  }
+
   return (
     <section className="stack">
-      {notice ? <p className="banner ok" role="status">{notice}</p> : null}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       <p className="portal-balance">
         <span className="visually-hidden">{m.portal_balance_label()} </span>
@@ -428,13 +303,12 @@ function AccountPage({ user, onUser }: { user: GatewayUser; onUser: (user: Gatew
       </p>
       <p className="meta">{user.email} · {user.name}</p>
       <div className="row-actions">
-        <button type="button" onClick={() => {
-          setNotice(null);
-          setChangingPassword(true);
-        }}>{m.portal_change_password()}</button>
+        <button type="button" onClick={() => setChangingPassword(true)}>{m.portal_change_password()}</button>
       </div>
       <PaymentPanel onUser={onUser} />
-      {changingPassword ? <PasswordPanel user={user.email} onCancel={() => setChangingPassword(false)} onSaved={() => setNotice(m.portal_changed())} /> : null}
+      {changingPassword ? (
+        <PasswordPanel user={user.email} onCancel={() => setChangingPassword(false)} onSaved={() => setPasswordChanged(true)} />
+      ) : null}
     </section>
   );
 }
@@ -1033,6 +907,7 @@ function PasswordPanel({ user, onCancel, onSaved }: { user: string; onCancel: ()
     <EditDialog
       title={m.portal_change_password()}
       target={user}
+      description={m.portal_password_sign_out()}
       submitLabel={m.portal_change_password()}
       errorLabel={m.error_password}
       onCancel={onCancel}
