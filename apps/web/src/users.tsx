@@ -1,16 +1,18 @@
 import { ParaglideMessage } from "@inlang/paraglide-js-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, isApiError, type GatewayUser, type LedgerEntry } from "./api";
-import { ConfirmDialog } from "./dialog";
+import { ConfirmDialog, useDialogDismiss } from "./dialog";
 import { EditDialog, useRefreshAfterWrite } from "./edit-dialog";
 import { formatDateTime } from "./format";
 import { m } from "./paraglide/messages.js";
+import { type NoticeFn } from "./toast";
 
-export function UsersPage({ onNotice }: { onNotice: (value: string | null) => void }) {
+export function UsersPage({ onNotice }: { onNotice: NoticeFn }) {
   const [users, setUsers] = useState<GatewayUser[] | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const managed = users?.find((user) => user.id === openId) ?? null;
 
   useEffect(() => {
     api<{ users: GatewayUser[] }>("/api/admin/users")
@@ -34,37 +36,40 @@ export function UsersPage({ onNotice }: { onNotice: (value: string | null) => vo
           {m.users_empty_body()}
         </div>
       ) : null}
-      {users?.map((user) => (
-        <article className="resource user-card" key={user.id}>
-          <div className="user-card-head">
-            <div className="resource-main">
-              <div className="resource-title-row">
-                <h2>{user.email}</h2>
-                <span className={`badge ${user.status === "active" ? "ok" : "warn"}`}>
-                  {user.status === "active" ? m.status_active() : m.status_disabled()}
-                </span>
+      {users && users.length > 0 ? (
+        <div className="resource-list">
+          {users.map((user) => (
+            <article className="resource" key={user.id}>
+              <div className="resource-main">
+                <div className="resource-title-row">
+                  <h2>{user.email}</h2>
+                  <span className={`badge ${user.status === "active" ? "ok" : "warn"}`}>
+                    {user.status === "active" ? m.status_active() : m.status_disabled()}
+                  </span>
+                </div>
+                <div className="meta">{user.name} · {m.users_balance({ amount: user.balanceUsd })}</div>
               </div>
-              <div className="meta">{user.name}</div>
-              <div className="meta">{m.users_balance({ amount: user.balanceUsd })}</div>
-            </div>
-            <button
-              className="ghost"
-              type="button"
-              aria-expanded={openId === user.id}
-              onClick={() => setOpenId(openId === user.id ? null : user.id)}
-            >
-              {openId === user.id ? m.action_close() : m.action_manage()}
-            </button>
-          </div>
-          {openId === user.id ? (
-            <UserDetails
-              user={user}
-              onNotice={onNotice}
-              onUser={(next) => setUsers((current) => current?.map((row) => row.id === next.id ? next : row) ?? null)}
-            />
-          ) : null}
-        </article>
-      ))}
+              <div className="row-actions">
+                <button
+                  type="button"
+                  aria-expanded={openId === user.id}
+                  onClick={() => setOpenId(user.id)}
+                >
+                  {m.action_manage()}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : null}
+      {managed ? (
+        <UserDialog
+          user={managed}
+          onNotice={onNotice}
+          onClose={() => setOpenId(null)}
+          onUser={(next) => setUsers((current) => current?.map((row) => row.id === next.id ? next : row) ?? null)}
+        />
+      ) : null}
       {creating ? (
         <CreateUser
           onCancel={() => setCreating(false)}
@@ -75,6 +80,39 @@ export function UsersPage({ onNotice }: { onNotice: (value: string | null) => vo
         />
       ) : null}
     </section>
+  );
+}
+
+function UserDialog({ user, onClose, onNotice, onUser }: {
+  user: GatewayUser;
+  onClose: () => void;
+  onNotice: NoticeFn;
+  onUser: (user: GatewayUser) => void;
+}) {
+  const titleId = useId();
+  const panelRef = useDialogDismiss<HTMLDivElement>(onClose);
+  return (
+    <div
+      className="dialog-backdrop detail-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div ref={panelRef} className="dialog detail-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <div className="detail-header">
+          <h2 id={titleId}>{user.email}</h2>
+          <button type="button" className="ghost" onClick={onClose}>{m.action_close()}</button>
+        </div>
+        <div className="detail-body">
+          <UserDetails
+            user={user}
+            onNotice={onNotice}
+            onUser={onUser}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -115,7 +153,7 @@ type ChannelGrant = {
 function UserDetails({ user, onUser, onNotice }: {
   user: GatewayUser;
   onUser: (user: GatewayUser) => void;
-  onNotice: (notice: string | null) => void;
+  onNotice: NoticeFn;
 }) {
   const [access, setAccess] = useState<ChannelGrant | null>(null);
   const [accessError, setAccessError] = useState<string | null>(null);
@@ -123,6 +161,7 @@ function UserDetails({ user, onUser, onNotice }: {
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
   const [op, setOp] = useState<"password" | "balance" | "access" | "status" | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
   const ledgerRevision = useRef(0);
@@ -166,7 +205,19 @@ function UserDetails({ user, onUser, onNotice }: {
 
   function open(next: NonNullable<typeof op>) {
     onNotice(null);
+    setFeedback(null);
     setOp(next);
+  }
+
+  function notify(message: string, tone: "ok" | "error" = "ok") {
+    if (tone === "error") {
+      setError(message);
+      setFeedback(null);
+    } else {
+      setError(null);
+      setFeedback(message);
+    }
+    onNotice(message, tone);
   }
 
   return (
@@ -177,6 +228,7 @@ function UserDetails({ user, onUser, onNotice }: {
         <button type="button" onClick={() => open("status")}>{statusLabel}</button>
         <button type="button" aria-expanded={ledgerOpen} onClick={() => void toggleLedger()}>{m.users_ledger()}</button>
       </div>
+      {feedback ? <p className="status ok" role="status">{feedback}</p> : null}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       <section className="stack">
         <div className="resource-section-heading">
@@ -201,21 +253,35 @@ function UserDetails({ user, onUser, onNotice }: {
           {postGrantLedger.warning}
           {ledgerLoading && !ledger ? <p className="meta">{m.busy_loading()}</p> : null}
           {ledger?.length === 0 ? <p className="meta">{m.users_ledger_empty()}</p> : null}
-          {ledger?.map((entry) => (
-            <dl key={entry.id} className="meta-list">
-              <div><dt>{entry.reason}</dt><dd>{entry.deltaUsd} USD</dd></div>
-              <div><dt>{m.label_balance()}</dt><dd>{entry.balanceAfterUsd} USD</dd></div>
-              <div><dt>{m.label_when()}</dt><dd>{formatDateTime(entry.createdAt)}</dd></div>
-              {entry.note ? <div><dt>{m.label_note()}</dt><dd>{entry.note}</dd></div> : null}
-            </dl>
-          ))}
+          {ledger && ledger.length > 0 ? (
+            <div className="ledger-scroll">
+              <table className="ledger-table">
+                <thead>
+                  <tr>
+                    <th>{m.label_when()}</th>
+                    <th>{m.label_balance()}</th>
+                    <th>{m.label_note()}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ledger.map((entry) => (
+                    <tr key={entry.id}>
+                      <td>{formatDateTime(entry.createdAt)}</td>
+                      <td>{entry.deltaUsd} → {entry.balanceAfterUsd}</td>
+                      <td>{entry.reason}{entry.note ? ` · ${entry.note}` : ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {op === "password" ? (
         <ResetPassword user={user.email} onCancel={() => setOp(null)} onSave={async (password) => {
           const result = await api<{ user: GatewayUser }>(path, { method: "PATCH", body: JSON.stringify({ password }) });
           onUser(result.user);
-          onNotice(m.users_password_reset());
+          notify(m.users_password_reset());
         }} />
       ) : null}
       {op === "balance" ? (
@@ -224,7 +290,7 @@ function UserDetails({ user, onUser, onNotice }: {
             method: "POST", body: JSON.stringify({ usd, note }),
           });
           onUser(result.user);
-          onNotice(m.users_balance_updated());
+          notify(m.users_balance_updated());
           if (ledgerOpen) {
             if (ledger) {
               ++ledgerRevision.current;
@@ -241,7 +307,7 @@ function UserDetails({ user, onUser, onNotice }: {
         <EditChannelAccess access={access} user={user.email} onCancel={() => setOp(null)} onSave={async (channelIds) => {
           const result = await api<ChannelGrant>(`${path}/channels`, { method: "PUT", body: JSON.stringify({ channelIds }) });
           setAccess(result);
-          onNotice(result.channelIds.length === 0 ? m.users_access_none() : m.users_access_saved());
+          notify(result.channelIds.length === 0 ? m.users_access_none() : m.users_access_saved());
         }} />
       ) : null}
       {op === "status" ? (
@@ -253,9 +319,9 @@ function UserDetails({ user, onUser, onNotice }: {
               method: "PATCH", body: JSON.stringify({ status: user.status === "active" ? "disabled" : "active" }),
             });
             onUser(result.user);
-            onNotice(result.user.status === "active" ? m.users_enabled() : m.users_disabled());
+            notify(result.user.status === "active" ? m.users_enabled() : m.users_disabled());
           } catch (err) {
-            setError(isApiError(err) ? err.message : m.error_update());
+            notify(isApiError(err) ? err.message : m.error_update(), "error");
           } finally {
             setStatusBusy(false);
             setOp(null);

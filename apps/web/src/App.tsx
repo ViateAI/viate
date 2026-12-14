@@ -31,6 +31,8 @@ import { OAuthClientsPage } from "./oauth-clients";
 import { OAuthLoginPage, PortalApp } from "./portal";
 import { PricesPage } from "./prices";
 import { RequestsPage } from "./requests";
+import { actionFailure, type NoticeFn } from "./toast";
+import { ToastViewport, useNotices } from "./toast-view";
 import { UsersPage } from "./users";
 import { isAdminPath, loginPath, useWebLogout, useWebSession, WebLoading, WebLoginPage, WebRedirect, WebSessionError } from "./web-login";
 
@@ -114,14 +116,13 @@ function pagePath(page: Page): string {
 function Console() {
   const exit = useWebLogout(location.pathname + location.search);
   const [page, setPage] = useState<Page>(() => pageFromPathname(window.location.pathname));
-  const [notice, setNotice] = useState<string | null>(null);
+  const notices = useNotices();
   const [moreOpen, setMoreOpen] = useState(false);
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
   const [balanceConnectionId, setBalanceConnectionId] = useState<string | null>(null);
   const [editConnectionId, setEditConnectionId] = useState<string | null>(null);
 
   function openPage(next: Page) {
-    setNotice(null);
     setPage(next);
     setMoreOpen(false);
     const target = pagePath(next);
@@ -134,13 +135,17 @@ function Console() {
     function onPop() {
       if (keepEditorOnPop()) return;
       setPage(pageFromPathname(window.location.pathname));
-      setNotice(null);
       setMoreOpen(false);
     }
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  useEffect(() => {
+    if (exit.error) notices.push(exit.error, "error");
+  }, [exit.error, notices.push]);
+
+  const wide = page === "models" || page === "requests";
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -175,7 +180,7 @@ function Console() {
           </button>
         </div>
       </aside>
-      <main className="main">
+      <main className={wide ? "main main--wide" : "main"}>
         <div className="topbar">
           <div className="page-heading">
             <h1>{pageLabel(page)}</h1>
@@ -194,12 +199,10 @@ function Console() {
             </button>
           </div>
         </div>
-        {exit.error ? <p className="banner error" role="alert">{exit.error}</p> : null}
-        {notice ? <p className="banner ok" role="status">{notice}</p> : null}
-        {page === "plugins" ? <PluginsPage onNotice={setNotice} /> : null}
+        {page === "plugins" ? <PluginsPage onNotice={notices.push} /> : null}
         {page === "connections" ? (
           <ConnectionsPage
-            onNotice={setNotice}
+            onNotice={notices.push}
             onManageModels={(connectionId) => {
               setSelectedConnectionId(connectionId);
               openPage("models");
@@ -215,6 +218,7 @@ function Console() {
         {page === "balances" ? (
           <BalancesPage
             focusId={balanceConnectionId}
+            onNotice={notices.push}
             onConfigure={(connectionId) => {
               setEditConnectionId(connectionId);
               openPage("connections");
@@ -223,16 +227,16 @@ function Console() {
         ) : null}
         {page === "models" ? (
           <ModelsPage
-            onNotice={setNotice}
+            onNotice={notices.push}
             selectedConnectionId={selectedConnectionId}
             onSelectConnection={setSelectedConnectionId}
           />
         ) : null}
-        {page === "prices" ? <PricesPage onNotice={setNotice} /> : null}
-        {page === "channels" ? <ChannelsPage onNotice={setNotice} /> : null}
-        {page === "users" ? <UsersPage onNotice={setNotice} /> : null}
-        {page === "oauth-clients" ? <OAuthClientsPage onNotice={setNotice} /> : null}
-        {page === "api-keys" ? <ApiKeysPage onNotice={setNotice} /> : null}
+        {page === "prices" ? <PricesPage onNotice={notices.push} /> : null}
+        {page === "channels" ? <ChannelsPage onNotice={notices.push} /> : null}
+        {page === "users" ? <UsersPage onNotice={notices.push} /> : null}
+        {page === "oauth-clients" ? <OAuthClientsPage onNotice={notices.push} /> : null}
+        {page === "api-keys" ? <ApiKeysPage onNotice={notices.push} /> : null}
         {page === "requests" ? <RequestsPage /> : null}
         {page === "logs" ? <LogsPage /> : null}
       </main>
@@ -251,6 +255,12 @@ function Console() {
         </button>
       </nav>
       {moreOpen ? <MobileMoreSheet page={page} onClose={() => setMoreOpen(false)} onOpen={openPage} /> : null}
+      <ToastViewport
+        items={notices.items}
+        onDismiss={notices.dismiss}
+        onPause={notices.pause}
+        onResume={notices.resume}
+      />
     </div>
   );
 }
@@ -374,7 +384,7 @@ function StatusBadge({
   return <span className={`badge ${tone}`}>{children}</span>;
 }
 
-function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void }) {
+function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
   const [plugins, setPlugins] = useState<AdminPlugin[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -409,7 +419,7 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
           {m.plugins_empty_body()}
         </div>
       ) : null}
-      {plugins?.map((plugin) => (
+      {plugins && plugins.length > 0 ? <div className="resource-list">{plugins.map((plugin) => (
         <article className="resource" key={plugin.name}>
           <div className="resource-main">
             <div className="resource-title-row">
@@ -425,10 +435,10 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
               {plugin.id ? <div><dt>{m.label_provider()}</dt><dd>{plugin.id}</dd></div> : null}
             </dl>
             {plugin.id ? (
-              <div className="stack">
-                <p className="meta">{m.plugins_advertised()}</p>
+              <p className="meta endpoint-line">
+                {m.plugins_advertised()}
                 <EndpointSummary types={plugin.advertisedEndpointTypes} />
-              </div>
+              </p>
             ) : null}
             {plugin.error ? <div className="status error">{m.plugins_load_error({ error: plugin.error })}</div> : null}
           </div>
@@ -452,10 +462,10 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
                   if (result.log.status === "success") {
                     onNotice(result.log.message);
                   } else {
-                    setError(result.log.message);
+                    actionFailure(plugins !== null, onNotice, setError, result.log.message);
                   }
                 } catch (err) {
-                  setError(isApiError(err) ? err.message : m.error_update());
+                  actionFailure(plugins !== null, onNotice, setError, isApiError(err) ? err.message : m.error_update());
                 } finally {
                   setBusy(false);
                 }
@@ -468,7 +478,7 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
             </button>
           </div>
         </article>
-      ))}
+      ))}</div> : null}
       {editor ? editor.plugin ? (
         <EndpointEditor
           title={m.edit_plugin_endpoints()}
@@ -507,10 +517,10 @@ function PluginsPage({ onNotice }: { onNotice: (value: string | null) => void })
               if (result.log.status === "success") {
                 onNotice(result.log.message);
               } else {
-                setError(result.log.message);
+                actionFailure(plugins !== null, onNotice, setError, result.log.message);
               }
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_uninstall());
+              actionFailure(plugins !== null, onNotice, setError, isApiError(err) ? err.message : m.error_uninstall());
             } finally {
               setBusy(false);
               setConfirm(null);
@@ -594,7 +604,7 @@ function EndpointEditor({ title, target, description, initial, requireEndpoint, 
   );
 }
 
-function ApiKeysPage({ onNotice }: { onNotice: (value: string | null) => void }) {
+function ApiKeysPage({ onNotice }: { onNotice: NoticeFn }) {
   const [keys, setKeys] = useState<ClientApiKey[] | null>(null);
   const [users, setUsers] = useState<GatewayUser[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -615,12 +625,6 @@ function ApiKeysPage({ onNotice }: { onNotice: (value: string | null) => void })
 
   return (
     <section className="stack">
-      <article className="panel">
-        <div className="panel-header">
-          <h2>{m.keys_title()}</h2>
-          <p className="meta">{m.keys_hint()}</p>
-        </div>
-      </article>
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {keys === null ? <p className="empty">{m.keys_loading()}</p> : null}
       {keys && keys.length === 0 ? (
@@ -629,7 +633,7 @@ function ApiKeysPage({ onNotice }: { onNotice: (value: string | null) => void })
           {m.keys_empty_body()}
         </div>
       ) : null}
-      {keys?.map((key) => (
+      {keys && keys.length > 0 ? <div className="resource-list">{keys.map((key) => (
         <article className="resource" key={key.id}>
           <div className="resource-main">
             <div className="resource-title-row">
@@ -647,7 +651,7 @@ function ApiKeysPage({ onNotice }: { onNotice: (value: string | null) => void })
             </button>
           </div>
         </article>
-      ))}
+      ))}</div> : null}
       {confirm ? (
         <ConfirmDialog
           title={m.keys_revoke_title({ name: confirm.name })}
@@ -660,7 +664,7 @@ function ApiKeysPage({ onNotice }: { onNotice: (value: string | null) => void })
               await refresh();
               onNotice(m.keys_revoked());
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_revoke());
+              actionFailure(keys !== null, onNotice, setError, isApiError(err) ? err.message : m.error_revoke());
             } finally {
               setConfirm(null);
             }
@@ -678,7 +682,7 @@ function ConnectionsPage({
   editConnectionId,
   onEditHandled,
 }: {
-  onNotice: (value: string | null) => void;
+  onNotice: NoticeFn;
   onManageModels: (connectionId: string) => void;
   onOpenBalance: (connectionId: string) => void;
   editConnectionId: string | null;
@@ -739,7 +743,7 @@ function ConnectionsPage({
           {m.connections_empty_body()}
         </div>
       ) : null}
-      {connections?.map((connection) => {
+      {connections && connections.length > 0 ? <div className="resource-list">{connections.map((connection) => {
         const provider = plugins?.find(
           (candidate) => candidate.id === connection.providerId && candidate.status === "active" && !candidate.error,
         );
@@ -756,13 +760,14 @@ function ConnectionsPage({
               <StatusBadge tone={connection.hasCredentials ? "ok" : "warn"}>
                 {connection.hasCredentials ? m.status_credentials_saved() : m.status_needs_credentials()}
               </StatusBadge>
+              {connection.keepaliveStatus === "ok" ? <StatusBadge tone="ok">{m.keepalive_ok()}</StatusBadge> : null}
               {orphan ? <StatusBadge tone="warn">{m.status_orphan()}</StatusBadge> : null}
             </div>
             <dl className="meta-list">
               <div><dt>{m.label_provider()}</dt><dd>{connection.providerId}</dd></div>
             </dl>
-            {connection.keepaliveStatus !== "idle" ? (
-              <div className={`status ${connection.keepaliveStatus === "ok" ? "ok" : "warn"}`}>
+            {connection.keepaliveStatus === "failed" || connection.keepaliveStatus === "needs_reauth" ? (
+              <div className="status warn keepalive-alert">
                 {m.keepalive_status({ status: keepaliveLabel(connection.keepaliveStatus) })}{connection.keepaliveError ? ` · ${connection.keepaliveError}` : ""}
               </div>
             ) : null}
@@ -795,7 +800,7 @@ function ConnectionsPage({
                     state: connection.active ? m.status_inactive() : m.status_active(),
                   }));
                 } catch (err) {
-                  setError(isApiError(err) ? err.message : m.error_activation());
+                  actionFailure(connections !== null, onNotice, setError, isApiError(err) ? err.message : m.error_activation());
                 }
               }}
             >
@@ -807,7 +812,7 @@ function ConnectionsPage({
           </div>
         </article>
         );
-      })}
+      })}</div> : null}
       {creating ? (
         <ConnectionDialog
           existing={null}
@@ -851,7 +856,7 @@ function ConnectionsPage({
               await refresh();
               onNotice(m.connections_deleted());
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_delete());
+              actionFailure(connections !== null, onNotice, setError, isApiError(err) ? err.message : m.error_delete());
             } finally {
               setConfirm(null);
             }
@@ -1539,7 +1544,7 @@ function ModelsPage({
   selectedConnectionId,
   onSelectConnection,
 }: {
-  onNotice: (value: string | null) => void;
+  onNotice: NoticeFn;
   selectedConnectionId: string | null;
   onSelectConnection: (connectionId: string) => void;
 }) {
@@ -1551,6 +1556,9 @@ function ModelsPage({
   const [query, setQuery] = useState("");
   const [visibility, setVisibility] = useState<"all" | "enabled" | "disabled">("all");
   const [published, setPublished] = useState<AdminPublishedModel[] | null>(null);
+  function fail(message: string) {
+    actionFailure(connections !== null, onNotice, setError, message);
+  }
   const [editor, setEditor] = useState<{ connection: Connection; model?: ConnectionModel } | null>(null);
   const [saving, setSaving] = useState(false);
   const [pendingModelIds, setPendingModelIds] = useState<string[]>([]);
@@ -1670,7 +1678,7 @@ function ModelsPage({
       setPublished(result.models);
       onNotice(m.edit_saved());
     } catch (err) {
-      setError(isApiError(err) ? err.message : m.error_reorder());
+      fail(isApiError(err) ? err.message : m.error_reorder());
     } finally {
       writeLock.current = false;
       setReordering(false);
@@ -1693,7 +1701,7 @@ function ModelsPage({
       onNotice(m.edit_saved());
       await publishedRefresh.read();
     } catch (err) {
-      setError(isApiError(err) ? err.message : m.error_update());
+      fail(isApiError(err) ? err.message : m.error_update());
     } finally {
       writeLock.current = false;
       setPendingModelIds([]);
@@ -1723,7 +1731,7 @@ function ModelsPage({
       onNotice(m.models_removed({ id: modelId }));
       await publishedRefresh.read();
     } catch (err) {
-      setError(isApiError(err) ? err.message : m.error_remove());
+      fail(isApiError(err) ? err.message : m.error_remove());
     } finally {
       writeLock.current = false;
       setSaving(false);
@@ -1748,7 +1756,7 @@ function ModelsPage({
       onNotice(m.edit_saved());
       await publishedRefresh.read();
     } catch (err) {
-      setError(isApiError(err) ? err.message : m.error_update());
+      fail(isApiError(err) ? err.message : m.error_update());
     } finally {
       writeLock.current = false;
       setSaving(false);
@@ -1797,7 +1805,7 @@ function ModelsPage({
               onNotice(m.count_models({ count: result.models.length }));
               await publishedRefresh.read();
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_sync());
+              fail(isApiError(err) ? err.message : m.error_sync());
             } finally {
               writeLock.current = false;
               setBusy(false);
@@ -1828,6 +1836,12 @@ function ModelsPage({
             <div className="models-pane-head">
               <div className="models-pane-title">
                 <h2 id="model-inventory-title">{m.models_inventory()}</h2>
+                <button type="button" disabled={!selected || !catalog || inventoryLocked} onClick={() => {
+                  if (selected) {
+                    onNotice(null);
+                    setEditor({ connection: selected });
+                  }
+                }}>{m.edit_custom_model()}</button>
                 <p className="meta">
                   {!catalog ? m.models_inventory_loading() : null}
                   {catalog ? (
@@ -1876,12 +1890,6 @@ function ModelsPage({
                   {m.action_disable_shown()}
                 </button>
               </div>
-              <button type="button" disabled={!selected || !catalog || inventoryLocked} onClick={() => {
-                if (selected) {
-                  onNotice(null);
-                  setEditor({ connection: selected });
-                }
-              }}>{m.edit_custom_model()}</button>
             </div>
             <div className="model-scroll">
               {!catalog ? (

@@ -3,6 +3,7 @@ import { api, isApiError } from "./api";
 import { ConfirmDialog } from "./dialog";
 import { EditDialog, Modal } from "./edit-dialog";
 import { m } from "./paraglide/messages.js";
+import { actionFailure, type NoticeFn } from "./toast";
 
 const SERVICE_SCOPES = ["users:read", "channels:read", "keys:write", "usage:read"] as const;
 
@@ -18,7 +19,7 @@ type OAuthClientView = {
 
 type SecretNotice = { name: string; secret: string };
 
-export function OAuthClientsPage({ onNotice }: { onNotice: (value: string | null) => void }) {
+export function OAuthClientsPage({ onNotice }: { onNotice: NoticeFn }) {
   const [clients, setClients] = useState<OAuthClientView[] | null>(null);
   const [editor, setEditor] = useState<{ client?: OAuthClientView } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +52,7 @@ export function OAuthClientsPage({ onNotice }: { onNotice: (value: string | null
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {clients === null && !error ? <p className="meta">{m.oauth_clients_loading()}</p> : null}
       {clients && clients.length === 0 ? <p className="meta">{m.oauth_clients_empty()}</p> : null}
-      {clients?.map((client) => (
+      {clients && clients.length > 0 ? <div className="resource-list">{clients.map((client) => (
         <article className="resource" key={client.id}>
           <div className="resource-main">
             <div className="resource-title-row">
@@ -59,8 +60,10 @@ export function OAuthClientsPage({ onNotice }: { onNotice: (value: string | null
               {client.allowHttpRedirects ? <span className="badge warn">HTTP</span> : null}
             </div>
             <p className="meta">{m.oauth_client_id()}: <code>{client.id}</code></p>
-            <p className="meta">{client.redirectUris.join(", ") || "—"}</p>
-            <p className="meta">{client.scopes.join(" ") || "—"}</p>
+            <p className="meta clamp-1" title={client.redirectUris.join("\n")}>
+              {client.redirectUris.length === 0 ? "—" : client.redirectUris.length === 1 ? client.redirectUris[0] : `${client.redirectUris[0]} +${client.redirectUris.length - 1}`}
+            </p>
+            <p className="meta clamp-1" title={client.scopes.join(" ")}>{client.scopes.join(" ") || "—"}</p>
           </div>
           <div className="row-actions">
             <button type="button" onClick={() => openEditor(client)}>{m.action_edit()}</button>
@@ -68,7 +71,7 @@ export function OAuthClientsPage({ onNotice }: { onNotice: (value: string | null
             <button className="danger" type="button" onClick={() => setConfirm({ kind: "delete", client })}>{m.action_delete()}</button>
           </div>
         </article>
-      ))}
+      ))}</div> : null}
       {editor ? (
         <OAuthClientEditor
           client={editor.client}
@@ -109,7 +112,7 @@ export function OAuthClientsPage({ onNotice }: { onNotice: (value: string | null
                 onNotice(m.oauth_deleted());
               }
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_save());
+              actionFailure(clients !== null, onNotice, setError, isApiError(err) ? err.message : m.error_save());
             } finally {
               setConfirmBusy(false);
               setConfirm(null);

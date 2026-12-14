@@ -2,6 +2,11 @@
   "document_title_admin": "Viate Admin",
   "document_title_portal": "Viate",
   "locale_group": "Language",
+  "toast_dismiss": "Dismiss notification",
+  "balances_show_quotas": "Quota details",
+  "balances_hide_quotas": "Hide quotas",
+  "requests_more_filters": "More filters",
+  "requests_fewer_filters": "Fewer filters",
 
   "action_add": "Add",
   "edit_unsaved": "Unsaved changes",

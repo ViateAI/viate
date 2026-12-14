@@ -21,6 +21,10 @@ export function useDialogDismiss<T extends HTMLElement>(
         : [];
     focusable()[0]?.focus();
     function onKey(event: KeyboardEvent) {
+      if (document.querySelector("dialog[open]")) return;
+      const backdrops = [...document.querySelectorAll(".dialog-backdrop")];
+      const top = backdrops[backdrops.length - 1];
+      if (top && panel && !top.contains(panel)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCancelRef.current();

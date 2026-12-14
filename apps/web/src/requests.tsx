@@ -133,6 +133,7 @@ const ENDPOINTS = [
 export function RequestsPage() {
   const [defaults, setDefaults] = useState(defaultFilters);
   const [draft, setDraft] = useState(defaults);
+  const [moreFilters, setMoreFilters] = useState(() => window.matchMedia("(min-width: 801px)").matches);
   const [applied, setApplied] = useState(defaults);
   const [tab, setTab] = useState<Tab>("requests");
   const [formError, setFormError] = useState<string | null>(null);
@@ -328,6 +329,20 @@ export function RequestsPage() {
             />
           </label>
           <label>
+            {m.label_outcome()}
+            <select value={draft.outcome} onChange={(event) => setDraft({ ...draft, outcome: event.target.value })}>
+              <option value="">{m.label_any()}</option>
+              {OUTCOMES.map((outcome) => (
+                <option key={outcome} value={outcome}>{outcomeLabel(outcome)}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <button className="ghost" type="button" aria-expanded={moreFilters} onClick={() => setMoreFilters((open) => !open)}>
+          {moreFilters ? m.requests_fewer_filters() : m.requests_more_filters()}
+        </button>
+        {moreFilters ? <div className="req-filter-grid">
+          <label>
             {m.label_connection()}
             <select
               value={draft.connectionId === null ? "" : draft.connectionId === "" ? "__none__" : draft.connectionId}
@@ -376,15 +391,6 @@ export function RequestsPage() {
             </select>
           </label>
           <label>
-            {m.label_outcome()}
-            <select value={draft.outcome} onChange={(event) => setDraft({ ...draft, outcome: event.target.value })}>
-              <option value="">{m.label_any()}</option>
-              {OUTCOMES.map((outcome) => (
-                <option key={outcome} value={outcome}>{outcomeLabel(outcome)}</option>
-              ))}
-            </select>
-          </label>
-          <label>
             {m.label_endpoint()}
             <select value={draft.endpoint} onChange={(event) => setDraft({ ...draft, endpoint: event.target.value })}>
               <option value="">{m.label_any()}</option>
@@ -394,6 +400,7 @@ export function RequestsPage() {
             </select>
           </label>
         </div>
+        : null}
         {formError ? <p className="banner error" role="alert">{formError}</p> : null}
         {catalogError ? <p className="banner warn" role="status">{catalogError}</p> : null}
         <div className="row-actions">

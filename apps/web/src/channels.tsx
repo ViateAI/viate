@@ -3,13 +3,14 @@ import { api, isApiError, type AdminPlugin, type AdminPublishedModel, type Chann
 import { ConfirmDialog } from "./dialog";
 import { EditDialog } from "./edit-dialog";
 import { m } from "./paraglide/messages.js";
+import { actionFailure, type NoticeFn } from "./toast";
 
 type CatalogModel = {
   id: string;
   providers: string[];
 };
 
-export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) => void }) {
+export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
   const [channels, setChannels] = useState<ChannelView[] | null>(null);
   const [catalog, setCatalog] = useState<CatalogModel[] | null>(null);
   const [providers, setProviders] = useState<string[]>([]);
@@ -46,7 +47,7 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {channels === null && !error ? <p className="meta">{m.channels_loading()}</p> : null}
       {channels && channels.length === 0 ? <p className="meta">{m.channels_empty()}</p> : null}
-      {channels?.map((channel) => (
+      {channels && channels.length > 0 ? <div className="resource-list">{channels.map((channel) => (
         <article className="resource" key={channel.id}>
           <div className="resource-main">
             <div className="resource-title-row">
@@ -60,7 +61,7 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
             <button className="danger" type="button" onClick={() => setConfirm(channel)}>{m.action_delete()}</button>
           </div>
         </article>
-      ))}
+      ))}</div> : null}
       {editor ? (
         <ChannelEditor
           channel={editor.channel}
@@ -92,7 +93,7 @@ export function ChannelsPage({ onNotice }: { onNotice: (value: string | null) =>
               setChannels((current) => current?.filter((row) => row.id !== confirm.id) ?? null);
               onNotice(m.channels_deleted());
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_delete());
+              actionFailure(channels !== null, onNotice, setError, isApiError(err) ? err.message : m.error_delete());
             } finally {
               setConfirmBusy(false);
               setConfirm(null);

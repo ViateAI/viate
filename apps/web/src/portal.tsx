@@ -19,6 +19,8 @@ import { formatCount, formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
 import { m } from "./paraglide/messages.js";
 import { PlaygroundPage } from "./playground";
+import { actionFailure, type NoticeFn } from "./toast";
+import { ToastViewport, useNotices } from "./toast-view";
 import { loginPath, useWebLogout, WebRedirect } from "./web-login";
 
 type PortalUsage = {
@@ -171,6 +173,7 @@ function PortalHome({
   canAdmin: boolean;
 }) {
   const [page, setPage] = useState<PortalPage>(pageFromLocation);
+  const notices = useNotices();
 
   useEffect(() => {
     const sync = () => {
@@ -190,6 +193,11 @@ function PortalHome({
 
   const exit = useWebLogout(location.pathname + location.search);
 
+  useEffect(() => {
+    if (exit.error) notices.push(exit.error, "error");
+  }, [exit.error, notices.push]);
+
+  const narrow = page === "account" || page === "activity";
   return (
     <div className="app-shell portal-shell">
       <aside className="sidebar">
@@ -210,7 +218,7 @@ function PortalHome({
           </button>
         </div>
       </aside>
-      <main className="main">
+      <main className={narrow ? "main main--narrow" : "main"}>
         <div className="topbar">
           <div className="page-heading">
             <h1>{pageLabel(page)}</h1>
@@ -228,8 +236,7 @@ function PortalHome({
             </button>
           </div>
         </div>
-        {exit.error ? <p className="banner error" role="alert">{exit.error}</p> : null}
-        {page === "keys" ? <KeysPanel /> : null}
+        {page === "keys" ? <KeysPanel onNotice={notices.push} /> : null}
         {page === "playground" ? <PlaygroundPage /> : null}
         {page === "activity" ? <ActivityPage onUser={onUser} /> : null}
         {page === "account" ? <AccountPage user={user} onUser={onUser} /> : null}
@@ -237,6 +244,12 @@ function PortalHome({
       <nav className="mobile-nav" aria-label={m.portal_login_title()}>
         <PortalNav page={page} onNavigate={openPage} />
       </nav>
+      <ToastViewport
+        items={notices.items}
+        onDismiss={notices.dismiss}
+        onPause={notices.pause}
+        onResume={notices.resume}
+      />
     </div>
   );
 }
@@ -635,7 +648,7 @@ function RequestCards({ rows }: { rows: UserUsageRequest[] }) {
   );
 }
 
-function KeysPanel() {
+function KeysPanel({ onNotice }: { onNotice: NoticeFn }) {
   const [channels, setChannels] = useState<PortalChannel[] | null>(null);
   const [channelId, setChannelId] = useState("");
   const [keys, setKeys] = useState<ClientApiKey[] | null>(null);
@@ -645,7 +658,6 @@ function KeysPanel() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [channelError, setChannelError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const selected = channels?.find((channel) => channel.id === channelId) ?? null;
 
   useEffect(() => {
@@ -664,17 +676,13 @@ function KeysPanel() {
 
   return (
     <section className="stack portal-keys">
-      {notice ? <p className="banner ok" role="status">{notice}</p> : null}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       <div className="row-actions">
-        <button type="button" className="primary" disabled={!keys || !channels?.length} onClick={() => {
-          setNotice(null);
-          setCreating(true);
-        }}>{m.action_create_key()}</button>
+        <button type="button" className="primary" disabled={!keys || !channels?.length} onClick={() => setCreating(true)}>{m.action_create_key()}</button>
       </div>
       {keys === null && !error ? <p className="meta">{m.portal_keys_loading()}</p> : null}
       {keys && keys.length === 0 ? <p className="meta">{m.portal_keys_empty()}</p> : null}
-      {keys?.map((key) => {
+      {keys && keys.length > 0 ? <div className="resource-list">{keys.map((key) => {
         const channel = channels?.find((item) => item.id === key.channelId);
         return (
           <article className="resource" key={key.id}>
@@ -698,9 +706,10 @@ function KeysPanel() {
             </div>
           </article>
         );
-      })}
-      <section className="panel">
-        <h2>{m.edit_portal_channels()}</h2>
+      })}</div> : null}
+      <section className="panel portal-access">
+        <div className="portal-access-models">
+          <h2>{m.edit_portal_channels()}</h2>
         {channelError ? <p className="banner error" role="alert">{channelError}</p> : null}
         {channels === null && !channelError ? <p className="meta">{m.busy_loading()}</p> : null}
         {channels?.length === 0 ? <p className="meta">{m.portal_channel_empty()}</p> : null}
@@ -713,13 +722,14 @@ function KeysPanel() {
           </label>
         ) : null}
         {selected ? <ChannelModels key={`models-${selected.id}`} channel={selected} /> : null}
-        {selected ? <CallExample key={`example-${selected.id}`} channel={selected} token="YOUR_API_KEY" /> : null}
+        </div>
+        {selected ? <CallExample key={`example-${selected.id}`} channel={selected} token="YOUR_API_KEY" onNotice={onNotice} /> : null}
       </section>
       {creating && channels ? (
         <CreateKey channels={channels} defaultChannelId={channelId} onCancel={() => setCreating(false)} onSaved={(key, secret) => {
           setKeys((current) => [key, ...(current ?? [])]);
           setReceipt({ name: key.name, secret, channel: channels.find((channel) => channel.id === key.channelId) });
-          setNotice(m.edit_portal_key_created());
+          onNotice(m.edit_portal_key_created());
         }} />
       ) : null}
       {receipt && !creating ? <KeyReceipt {...receipt} onClose={() => setReceipt(null)} /> : null}
@@ -735,13 +745,12 @@ function KeysPanel() {
           onConfirm={async () => {
             setConfirmBusy(true);
             setError(null);
-            setNotice(null);
             try {
               await api(`/api/portal/keys/${confirm.id}`, { method: "DELETE" });
               setKeys((current) => current?.filter((key) => key.id !== confirm.id) ?? null);
-              setNotice(m.portal_revoked());
+              onNotice(m.portal_revoked());
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_revoke());
+              actionFailure(keys !== null, onNotice, setError, isApiError(err) ? err.message : m.error_revoke());
             } finally {
               setConfirmBusy(false);
               setConfirm(null);
@@ -844,7 +853,7 @@ function ChannelModels({ channel }: { channel: PortalChannel }) {
   );
 }
 
-function CallExample({ channel, token }: { channel: PortalChannel; token: string }) {
+function CallExample({ channel, token, onNotice }: { channel: PortalChannel; token: string; onNotice?: NoticeFn }) {
   const endpoints = presentEndpoints(channel);
   const [endpoint, setEndpoint] = useState<PortalEndpointType | null>(endpoints[0] ?? null);
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
@@ -883,16 +892,22 @@ function CallExample({ channel, token }: { channel: PortalChannel; token: string
           type="button"
           onClick={() => {
             void navigator.clipboard.writeText(text).then(
-              () => setCopyStatus("copied"),
-              () => setCopyStatus("failed"),
+              () => {
+                setCopyStatus("copied");
+                onNotice?.(m.portal_copied());
+              },
+              () => {
+                setCopyStatus("failed");
+                onNotice?.(m.error_copy(), "error");
+              },
             );
           }}
         >
-          {m.action_copy_example()}
+          {copyStatus === "copied" ? m.action_copied() : copyStatus === "failed" ? m.error_copy() : m.action_copy_example()}
         </button>
       </div>
       <pre className="portal-example">{text}</pre>
-      {copyStatus ? <p className="meta" role="status">{copyStatus === "copied" ? m.portal_copied() : m.error_copy()}</p> : null}
+      {copyStatus && !onNotice ? <p className="meta" role="status">{copyStatus === "copied" ? m.portal_copied() : m.error_copy()}</p> : null}
       {selected === "openai-audio" ? (
         <p className="meta">{m.portal_audio_hint()}</p>
       ) : null}

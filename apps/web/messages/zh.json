@@ -2,6 +2,11 @@
   "document_title_admin": "Viate 管理",
   "document_title_portal": "Viate",
   "locale_group": "语言",
+  "toast_dismiss": "关闭通知",
+  "balances_show_quotas": "配额详情",
+  "balances_hide_quotas": "收起配额",
+  "requests_more_filters": "更多筛选",
+  "requests_fewer_filters": "收起筛选",
 
   "action_add": "添加",
   "edit_unsaved": "有未保存的更改",

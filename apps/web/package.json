@@ -9,7 +9,7 @@
     "dev": "pnpm run i18n:compile && vite",
     "build": "pnpm run i18n:compile && tsc -p tsconfig.json --noEmit && vite build",
     "typecheck": "pnpm run i18n:compile && tsc -p tsconfig.json --noEmit",
-    "test": "node --experimental-strip-types --test src/balance-refresh.test.ts src/connection-list-refresh.test.ts src/requests-list.test.ts",
+    "test": "node --experimental-strip-types --test src/balance-refresh.test.ts src/connection-list-refresh.test.ts src/requests-list.test.ts src/toast.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -3,6 +3,7 @@ import { api, isApiError } from "./api";
 import { ConfirmDialog } from "./dialog";
 import { EditDialog } from "./edit-dialog";
 import { m } from "./paraglide/messages.js";
+import { actionFailure, type NoticeFn } from "./toast";
 
 type PriceOverride = {
   modelId: string;
@@ -38,7 +39,7 @@ type CatalogTier = {
   cacheReadUsdPerMillion: string | null;
 };
 
-export function PricesPage({ onNotice }: { onNotice: (value: string | null) => void }) {
+export function PricesPage({ onNotice }: { onNotice: NoticeFn }) {
   const [view, setView] = useState<PriceView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const catalogRefresh = useRef<() => void>(() => {});
@@ -94,7 +95,7 @@ export function PricesPage({ onNotice }: { onNotice: (value: string | null) => v
           {m.prices_empty_body()}
         </div>
       ) : null}
-      {view?.overrides.map((row) => (
+      {view && view.overrides.length > 0 ? <div className="resource-list">{view.overrides.map((row) => (
         <article className="resource" key={row.modelId}>
           <div className="resource-main">
             <div className="resource-title-row">
@@ -115,7 +116,7 @@ export function PricesPage({ onNotice }: { onNotice: (value: string | null) => v
             </button>
           </div>
         </article>
-      ))}
+      ))}</div> : null}
       {editor ? (
         <PriceEditor
           row={editor.row}
@@ -145,7 +146,7 @@ export function PricesPage({ onNotice }: { onNotice: (value: string | null) => v
               onNotice(m.prices_removed());
               readAfterWrite();
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_remove());
+              actionFailure(view !== null, onNotice, setError, isApiError(err) ? err.message : m.error_remove());
             } finally {
               setConfirmBusy(false);
               setConfirm(null);

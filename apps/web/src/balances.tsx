@@ -3,23 +3,29 @@ import { formatMoney, formatNumber as formatLocaleNumber, formatRelativeTime } f
 import { m } from "./paraglide/messages.js";
 import { api, isApiError, type SubscriptionLevel, type SubscriptionUsageView, type SubscriptionView } from "./api";
 import { autoRefreshWaves, canAutoRefresh, refreshProviderSequence, sameProviderGapMs } from "./balance-refresh";
+import { type NoticeFn } from "./toast";
 
 const MODEL_PREVIEW = 6;
 
 export function BalancesPage({
   focusId,
   onConfigure,
+  onNotice,
 }: {
   focusId: string | null;
   onConfigure: (connectionId: string) => void;
+  onNotice: NoticeFn;
 }) {
   const [subscriptions, setSubscriptions] = useState<SubscriptionView[] | null>(null);
   const [error, setError] = useState<{ message: string; connectionId: string | null } | null>(null);
   const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(() => new Set());
   const [bulk, setBulk] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, true>>({});
+  const [detailsOpen, setDetailsOpen] = useState<Record<string, boolean>>({});
   const alive = useRef(true);
   const inflight = useRef(new Map<string, Promise<void>>());
+  const listed = useRef(false);
+  const openedFocus = useRef<string | null>(null);
 
   function refreshOne(connectionId: string, clearError = false): Promise<void> {
     const existing = inflight.current.get(connectionId);
@@ -45,7 +51,9 @@ export function BalancesPage({
         );
         setError((current) => (current?.connectionId === connectionId ? null : current));
       } catch (err) {
-        setError({ message: isApiError(err) ? err.message : m.error_refresh(), connectionId });
+        const message = isApiError(err) ? err.message : m.error_refresh();
+        if (listed.current) onNotice(message, "error");
+        else setError({ message, connectionId });
       } finally {
         inflight.current.delete(connectionId);
         setRefreshing((current) => {
@@ -72,6 +80,7 @@ export function BalancesPage({
           return;
         }
         setSubscriptions(result.subscriptions);
+        listed.current = true;
         const now = Date.now();
         const due = result.subscriptions
           .filter((view) => canAutoRefresh(view, now))
@@ -98,9 +107,10 @@ export function BalancesPage({
   }, []);
 
   useEffect(() => {
-    if (!focusId || !subscriptions) {
-      return;
-    }
+    if (!focusId || !subscriptions?.some((view) => view.connectionId === focusId)) return;
+    if (openedFocus.current === focusId) return;
+    openedFocus.current = focusId;
+    setDetailsOpen((current) => ({ ...current, [focusId]: true }));
     document.getElementById(`balance-${focusId}`)?.scrollIntoView({ block: "start" });
   }, [focusId, subscriptions]);
 
@@ -157,73 +167,99 @@ export function BalancesPage({
           {m.balances_empty_body()}
         </div>
       ) : null}
-      {sorted.map((view) => (
-        <article className="resource balance-card" id={`balance-${view.connectionId}`} key={view.connectionId}>
-          <div className="resource-main">
-            <div className="resource-title-row">
-              <h2>{view.displayLabel || view.providerId}</h2>
-              <StatusText tone={view.active ? "ok" : "neutral"}>{view.active ? m.status_active() : m.status_inactive()}</StatusText>
-              <StatusText tone={statusTone(view)}>{statusLabel(view)}</StatusText>
-            </div>
-            <p className="meta">{view.plan ? `${view.plan} · ${view.providerId}` : view.providerId}</p>
-            {view.error ? <p className="status warn" role="alert">{view.error}</p> : null}
-            {view.status === "ok" && view.usages.length === 0 ? <p className="meta">{m.balances_no_usage()}</p> : null}
-            {usageGroups(view.usages).map((group) => {
-              const key = `${view.connectionId}:${group.group ?? ""}`;
-              const collapsed = group.group === "Models" && group.usages.length > MODEL_PREVIEW && !expanded[key];
-              const visible = collapsed ? group.usages.slice(0, MODEL_PREVIEW) : group.usages;
-              const hidden = group.usages.length - visible.length;
-              return (
-                <section className="usage-group" key={key}>
-                  {group.group ? (
-                    <h3>
-                      {group.group === "Models" ? m.usage_group_models() : group.group}
-                      {group.group === "Models" ? <span className="meta"> {m.count_types({ count: group.usages.length })}</span> : null}
-                    </h3>
-                  ) : null}
-                  <div className="usage-list">
-                    {visible.map((usage) => (
-                      <UsageRow key={usage.type} usage={usage} />
-                    ))}
+      {sorted.length > 0 ? (
+        <div className="resource-list">
+          {sorted.map((view) => {
+            const open = detailsOpen[view.connectionId] === true;
+            const urgent = view.usages.length > 0 ? worstUsage(view.usages) : null;
+            return (
+              <article
+                className={`resource balance-card${focusId === view.connectionId ? " is-focused" : ""}`}
+                id={`balance-${view.connectionId}`}
+                key={view.connectionId}
+              >
+                <div className="resource-main">
+                  <div className="resource-title-row">
+                    <h2>{view.displayLabel || view.providerId}</h2>
+                    <StatusText tone={view.active ? "ok" : "neutral"}>{view.active ? m.status_active() : m.status_inactive()}</StatusText>
+                    <StatusText tone={statusTone(view)}>{statusLabel(view)}</StatusText>
                   </div>
-                  {hidden > 0 ? (
+                  <p className="meta">{view.plan ? `${view.plan} · ${view.providerId}` : view.providerId}</p>
+                  {view.error ? <p className="status warn" role="alert">{view.error}</p> : null}
+                  {view.status === "ok" && view.usages.length === 0 ? <p className="meta">{m.balances_no_usage()}</p> : null}
+                  {urgent && !open ? <UsageRow usage={urgent} /> : null}
+                  <p className="meta">
+                    {view.fetchedAt ? (
+                      <span title={view.fetchedAt}>
+                        {view.stale
+                          ? m.balances_updated_stale({ time: formatRelativeTime(view.fetchedAt) })
+                          : m.balances_updated({ time: formatRelativeTime(view.fetchedAt) })}
+                      </span>
+                    ) : view.support === "supported" ? (
+                      m.balances_not_fetched()
+                    ) : (
+                      m.balances_unsupported()
+                    )}
+                  </p>
+                </div>
+                <div className="row-actions">
+                  {view.usages.length > 0 ? (
                     <button
-                      className="ghost"
                       type="button"
-                      onClick={() => setExpanded((current) => ({ ...current, [key]: true }))}
+                      aria-expanded={open}
+                      onClick={() => setDetailsOpen((current) => ({ ...current, [view.connectionId]: !open }))}
                     >
-                      {m.show_more({ count: String(hidden) })}
+                      {open ? m.balances_hide_quotas() : m.balances_show_quotas()}
                     </button>
                   ) : null}
-                </section>
-              );
-            })}
-            <p className="meta">
-              {view.fetchedAt ? (
-                <span title={view.fetchedAt}>
-                  {view.stale
-                    ? m.balances_updated_stale({ time: formatRelativeTime(view.fetchedAt) })
-                    : m.balances_updated({ time: formatRelativeTime(view.fetchedAt) })}
-                </span>
-              ) : view.support === "supported" ? (
-                m.balances_not_fetched()
-              ) : (
-                m.balances_unsupported()
-              )}
-            </p>
-          </div>
-          <div className="row-actions">
-            {view.status === "needs_reauth" ? (
-              <button type="button" onClick={() => onConfigure(view.connectionId)}>{m.action_configure()}</button>
-            ) : null}
-            {canRefresh(view) ? (
-              <button type="button" disabled={refreshing.has(view.connectionId) || bulk !== null} onClick={() => void refreshOne(view.connectionId, true)}>
-                {refreshing.has(view.connectionId) ? m.busy_refreshing() : m.action_refresh()}
-              </button>
-            ) : null}
-          </div>
-        </article>
-      ))}
+                  {view.status === "needs_reauth" ? (
+                    <button type="button" onClick={() => onConfigure(view.connectionId)}>{m.action_configure()}</button>
+                  ) : null}
+                  {canRefresh(view) ? (
+                    <button type="button" disabled={refreshing.has(view.connectionId) || bulk !== null} onClick={() => void refreshOne(view.connectionId, true)}>
+                      {refreshing.has(view.connectionId) ? m.busy_refreshing() : m.action_refresh()}
+                    </button>
+                  ) : null}
+                </div>
+                {open ? (
+                  <div className="balance-details">
+                    {usageGroups(view.usages).map((group) => {
+                      const key = `${view.connectionId}:${group.group ?? ""}`;
+                      const collapsed = group.group === "Models" && group.usages.length > MODEL_PREVIEW && !expanded[key];
+                      const visible = collapsed ? group.usages.slice(0, MODEL_PREVIEW) : group.usages;
+                      const hidden = group.usages.length - visible.length;
+                      return (
+                        <section className="usage-group" key={key}>
+                          {group.group ? (
+                            <h3>
+                              {group.group === "Models" ? m.usage_group_models() : group.group}
+                              {group.group === "Models" ? <span className="meta"> {m.count_types({ count: group.usages.length })}</span> : null}
+                            </h3>
+                          ) : null}
+                          <div className="usage-list">
+                            {visible.map((usage) => (
+                              <UsageRow key={usage.type} usage={usage} />
+                            ))}
+                          </div>
+                          {hidden > 0 ? (
+                            <button
+                              className="ghost"
+                              type="button"
+                              onClick={() => setExpanded((current) => ({ ...current, [key]: true }))}
+                            >
+                              {m.show_more({ count: String(hidden) })}
+                            </button>
+                          ) : null}
+                        </section>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      ) : null}
     </section>
   );
 }

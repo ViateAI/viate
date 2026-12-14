@@ -3,6 +3,7 @@ import { api, isApiError } from "./api";
 import { ConfirmDialog } from "./dialog";
 import { EditDialog } from "./edit-dialog";
 import { m } from "./paraglide/messages.js";
+import { actionFailure, type NoticeFn } from "./toast";
 
 type ModelAlias = {
   alias: string;
@@ -17,7 +18,7 @@ function aliasPath(alias: string): string {
   return `${aliasesPath}?${new URLSearchParams({ alias })}`;
 }
 
-export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | null) => void }) {
+export function ModelAliasesPanel({ onNotice }: { onNotice: NoticeFn }) {
   const [aliases, setAliases] = useState<ModelAlias[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ row?: ModelAlias } | null>(null);
@@ -44,7 +45,9 @@ export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | nul
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {aliases === null && !error ? <p className="meta">{m.aliases_loading()}</p> : null}
       {aliases && aliases.length === 0 ? <p className="meta">{m.aliases_empty()}</p> : null}
-      {aliases?.map((row) => (
+      {aliases && aliases.length > 0 ? (
+        <div className="resource-list alias-scroll">
+          {aliases.map((row) => (
         <article className="resource" key={row.alias}>
           <div className="resource-main">
             <div className="resource-title-row">
@@ -62,7 +65,9 @@ export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | nul
             </button>
           </div>
         </article>
-      ))}
+          ))}
+        </div>
+      ) : null}
       {editor ? (
         <AliasEditor
           row={editor.row}
@@ -93,7 +98,7 @@ export function ModelAliasesPanel({ onNotice }: { onNotice: (value: string | nul
               setAliases((current) => current?.filter((row) => row.alias !== confirm.alias) ?? null);
               onNotice(m.aliases_deleted());
             } catch (err) {
-              setError(isApiError(err) ? err.message : m.error_delete());
+              actionFailure(aliases !== null, onNotice, setError, isApiError(err) ? err.message : m.error_delete());
             } finally {
               setConfirmBusy(false);
               setConfirm(null);
