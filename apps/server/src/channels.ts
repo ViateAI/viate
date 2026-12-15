@@ -113,6 +113,10 @@ export function applyChannelRatio(charge: bigint, numerator: number, denominator
   return (charge * num + den / 2n) / den;
 }
 
+export function isValidModelId(trimmed: string): boolean {
+  return Boolean(trimmed) && trimmed.length <= 200 && !/[\r\n\t\v\f\u0000-\u001f\u007f]/.test(trimmed);
+}
+
 export function normalizeModelIds(value: readonly unknown[], strict: boolean): string[] {
   const ids: string[] = [];
   const seen: Record<string, true> = {};
@@ -124,7 +128,7 @@ export function normalizeModelIds(value: readonly unknown[], strict: boolean): s
       continue;
     }
     const trimmed = item.trim();
-    if (!trimmed || trimmed.length > 200 || /\s/.test(trimmed)) {
+    if (!isValidModelId(trimmed)) {
       if (strict) {
         throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
       }

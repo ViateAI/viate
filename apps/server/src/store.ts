@@ -17,6 +17,7 @@ import {
   applyChannelRatio,
   channelMatchesModel,
   formatChannelRatio,
+  isValidModelId,
   legacyMatchModelIds,
   normalizeModelIds,
   parseChannelRatio,
@@ -1290,10 +1291,21 @@ export class AdminStore {
       members = members.filter((member) => allowed.has(member.providerId));
     }
     const grouped = this.groupPublishedMembers(members);
-    const data: PublicModel[] = [];
-    for (const modelId of [...grouped.keys()].sort()) {
-      data.push(this.toPublicModel(modelId, grouped.get(modelId) ?? []));
+    const aliasByName = new Map(this.listModelAliases().map((entry) => [entry.alias, entry.target]));
+    const entries = new Map<string, PublicModel>();
+    for (const [modelId, modelMembers] of grouped) {
+      if (aliasByName.has(modelId)) {
+        continue;
+      }
+      entries.set(modelId, this.toPublicModel(modelId, modelMembers));
     }
+    for (const [alias, target] of aliasByName) {
+      const targetMembers = resolveAliasTargetMembers(target, members, grouped);
+      if (targetMembers.length > 0) {
+        entries.set(alias, this.toAliasPublicModel(alias, targetMembers));
+      }
+    }
+    const data = [...entries.keys()].sort().map((id) => entries.get(id)!);
     return { object: "list", data };
   }
 
@@ -1733,6 +1745,23 @@ export class AdminStore {
       }
     }
     return VIATE_PUBLIC_ENDPOINT_TYPES.filter((type) => seen[type]);
+  }
+
+  private toAliasPublicModel(alias: string, targetMembers: PublishedMember[]): PublicModel {
+    const providerIds = [...new Set(targetMembers.map((member) => member.providerId))];
+    let contextLength: number | undefined;
+    for (const member of targetMembers) {
+      if (typeof member.contextLength === "number" && (contextLength === undefined || member.contextLength > contextLength)) {
+        contextLength = member.contextLength;
+      }
+    }
+    return {
+      id: alias,
+      object: "model",
+      owned_by: providerIds.length === 1 ? providerIds[0]! : "viate",
+      supported_endpoint_types: this.endpointTypesForMembers(targetMembers),
+      ...(contextLength ? { context_length: contextLength } : {}),
+    };
   }
 
   private toPublicModel(modelId: string, members: PublishedMember[]): PublicModel {
@@ -3112,7 +3141,7 @@ export class AdminStore {
     usdPerRequest?: string | null,
   ): void {
     const id = modelId.trim();
-    if (!id || id.length > 200 || /\s/.test(id)) {
+    if (!isValidModelId(id)) {
       throw Object.assign(new Error("model id is invalid"), { statusCode: 400 });
     }
     const perRequest = usdPerRequest?.trim() ? parseRateUsdToNano(usdPerRequest) : null;
@@ -4629,6 +4658,24 @@ function toModelAlias(row: ModelAliasRow): ModelAlias {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function resolveAliasTargetMembers(
+  target: string,
+  members: PublishedMember[],
+  grouped: Map<string, PublishedMember[]>,
+): PublishedMember[] {
+  const trimmed = target.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash > 0 && slash < trimmed.length - 1) {
+    const providerId = trimmed.slice(0, slash);
+    const modelId = trimmed.slice(slash + 1);
+    const pinned = members.filter((member) => member.providerId === providerId && member.modelId === modelId);
+    if (pinned.length > 0) {
+      return pinned;
+    }
+  }
+  return grouped.get(trimmed) ?? [];
 }
 
 function requiredAliasPart(value: string, message: string): string {

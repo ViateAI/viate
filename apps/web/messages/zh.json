@@ -380,7 +380,7 @@
   "models_up": "上移",
   "models_down": "下移",
   "aliases_title": "模型别名",
-  "aliases_hint": "请求别名时，按目标模型路由、计价和渠道限制。只跳一次。别名不会出现在 /v1/models。",
+  "aliases_hint": "目标模型已发布时，别名会作为独立模型暴露在 /v1/models 和渠道中。请求只跳一次转发给目标模型，并按别名自身计价和校验渠道。",
   "aliases_alias": "别名",
   "aliases_target": "目标模型",
   "aliases_alias_placeholder": "gemini-3.8-flash",

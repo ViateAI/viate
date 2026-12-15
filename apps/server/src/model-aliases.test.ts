@@ -46,7 +46,7 @@ describe("model alias routing", () => {
     assert.equal(models.statusCode, 200);
     assert.deepEqual(
       models.json().data.map((model: { id: string }) => model.id),
-      ["gpt-6.2-luna"],
+      ["gemini-3.8-flash", "gpt-6.2-luna"],
     );
     const logged = await waitForLog(store, 200);
     assert.equal(logged.requestModel, rawAlias);
@@ -123,21 +123,66 @@ describe("model alias routing", () => {
     assert.equal(seen.at(-1)?.model, "gemini-3.8-flash");
   });
 
-  it("allows an alias only when the channel lists the target", async () => {
+  it("allows an alias when the channel lists the alias without listing the target", async () => {
     const seen: SeenCall[] = [];
-    const { app, store } = await openGateway(seen, closers);
-    publish(store, "openai-compatible", "gpt-6.2-luna");
-    store.upsertModelAlias("gemini-3.8-flash", "gpt-6.2-luna");
-    const allowed = channelKey(store, ["gpt-6.2-luna"]);
-    const blocked = channelKey(store, ["gemini-3.8-flash"]);
+    const { app, store } = await openGateway(seen, closers, ["alpha", "beta"]);
+    publish(store, "alpha", "deepseek-v4.1-flash");
+    publish(store, "beta", "1214");
+    store.upsertModelAlias("deepseek-v4.1-flash", "1214");
+    store.upsertModelAlias("deepseek flash", "beta/1214");
+    const allowed = channelKey(store, ["deepseek-v4.1-flash", "deepseek flash"]);
+    const blocked = channelKey(store, ["1214"]);
+
+    const listedAllowed = await app.inject({ method: "GET", url: "/v1/models", headers: bearer(allowed) });
+    assert.equal(listedAllowed.statusCode, 200);
+    assert.deepEqual(
+      listedAllowed.json().data.map((model: { id: string; owned_by: string }) => ({
+        id: model.id,
+        owned_by: model.owned_by,
+      })),
+      [
+        { id: "deepseek flash", owned_by: "beta" },
+        { id: "deepseek-v4.1-flash", owned_by: "beta" },
+      ],
+    );
+
     const yes = await app.inject({
       method: "POST",
       url: "/v1/chat/completions",
       headers: bearer(allowed),
-      payload: { model: "gemini-3.8-flash", messages: [{ role: "user", content: "hi" }] },
+      payload: { model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] },
     });
     assert.equal(yes.statusCode, 200);
-    const rawAlias = "  gemini-3.8-flash\t";
+    assert.deepEqual(seen.at(-1), { providerId: "beta", capability: "chat", model: "1214" });
+
+    const spaced = await app.inject({
+      method: "POST",
+      url: "/v1/chat/completions",
+      headers: bearer(allowed),
+      payload: { model: "deepseek flash", messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(spaced.statusCode, 200);
+    assert.deepEqual(seen.at(-1), { providerId: "beta", capability: "chat", model: "1214" });
+
+    const directDenied = await app.inject({
+      method: "POST",
+      url: "/v1/chat/completions",
+      headers: bearer(allowed),
+      payload: { model: "1214", messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(directDenied.statusCode, 403);
+    assert.equal(directDenied.json().error.message, "model not available");
+
+    const pinnedBypassDenied = await app.inject({
+      method: "POST",
+      url: "/v1/chat/completions",
+      headers: bearer(allowed),
+      payload: { model: "alpha/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(pinnedBypassDenied.statusCode, 403);
+    assert.equal(pinnedBypassDenied.json().error.message, "model not available");
+
+    const rawAlias = "  deepseek-v4.1-flash\t";
     const no = await app.inject({
       method: "POST",
       url: "/v1/chat/completions",
@@ -146,11 +191,11 @@ describe("model alias routing", () => {
     });
     assert.equal(no.statusCode, 403);
     assert.equal(no.json().error.message, "model not available");
-    assert.equal(seen.length, 1);
+    assert.equal(seen.length, 2);
     assert.equal((await waitForLog(store, 403)).requestModel, rawAlias);
   });
 
-  it("bills the target price and rejects a target that has no price", async () => {
+  it("bills the alias price and rejects an alias that has no price", async () => {
     const seen: SeenCall[] = [];
     const prices = {
       ready: true,
@@ -166,8 +211,8 @@ describe("model alias routing", () => {
     };
     const { app, store, secret } = await openGateway(seen, closers, ["openai-compatible"], prices);
     publish(store, "openai-compatible", "gpt-6.2-luna");
-    publish(store, "openai-compatible", "gemini-3.8-flash");
     store.upsertModelAlias("gemini-3.8-flash", "gpt-6.2-luna");
+    store.upsertModelAlias("unpriced-alias", "gpt-6.2-luna");
     const userId = store.listApiKeys()[0]?.userId;
     assert.ok(userId);
     const billed = await app.inject({
@@ -177,25 +222,86 @@ describe("model alias routing", () => {
       payload: { model: "gemini-3.8-flash", messages: [{ role: "user", content: "hi" }] },
     });
     assert.equal(billed.statusCode, 200);
-    await waitForBalance(store, userId, "99.999998");
-    store.upsertModelAlias("gemini-3.8-flash", "unpriced-target");
+    await waitForBalance(store, userId, "99.999996");
     const missing = await app.inject({
       method: "POST",
       url: "/v1/chat/completions",
       headers: bearer(secret),
-      payload: { model: "gemini-3.8-flash", messages: [{ role: "user", content: "hi" }] },
+      payload: { model: "unpriced-alias", messages: [{ role: "user", content: "hi" }] },
     });
     assert.equal(missing.statusCode, 400);
     assert.equal(missing.json().error.message, "model price unavailable");
     assert.deepEqual(seen.map((call) => call.model), ["gpt-6.2-luna"]);
   });
 
-  it("reports the alias when the target is not published", async () => {
+  it("supports slash-containing aliases in channels and pricing, and lists aliases in /api/portal/channels", async () => {
+    const seen: SeenCall[] = [];
+    const prices = {
+      ready: true,
+      lookup(modelId: string) {
+        if (modelId === "alpha/gemini") {
+          return { inputNanoPerMillion: 2_000_000_000, outputNanoPerMillion: 2_000_000_000 };
+        }
+        return null;
+      },
+    };
+    const { app, store } = await openGateway(seen, closers, ["alpha", "beta"], prices);
+    publish(store, "beta", "1214");
+    store.upsertModelAlias("alpha/gemini", "beta/1214");
+    store.upsertModelAlias("unpublished-alias", "missing-target");
+    const email = "portal-alias@example.com";
+    const user = store.createUser({ email, name: "Portal Alias", password: "password1" });
+    store.grantUsd(user.id, "100");
+    const channel = store.createChannel({
+      name: "Slash Alias",
+      ratio: "1",
+      rule: { kind: "models", modelIds: ["alpha/gemini", "unpublished-alias"] },
+    });
+    store.setUserChannels(user.id, [channel.id]);
+    const secret = store.createApiKey("slash", user.id, channel.id).secret;
+
+    const portalLogin = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      headers: originHeaders(),
+      payload: { email, password: "password1" },
+    });
+    assert.equal(portalLogin.statusCode, 200);
+    const setCookie = portalLogin.headers["set-cookie"];
+    const cookies = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+    const cookie = cookies.map((part) => String(part).split(";")[0]).join("; ");
+
+    const portalChannels = await app.inject({
+      method: "GET",
+      url: "/api/portal/channels",
+      headers: { ...originHeaders(), cookie },
+    });
+    assert.equal(portalChannels.statusCode, 200);
+    assert.deepEqual(
+      portalChannels.json().channels[0]?.models.map((model: { id: string }) => model.id),
+      ["alpha/gemini"],
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/chat/completions",
+      headers: bearer(secret),
+      payload: { model: "alpha/gemini", messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(seen, [{ providerId: "beta", capability: "chat", model: "1214" }]);
+    await waitForBalance(store, user.id, "99.999996");
+  });
+
+  it("reports the alias and omits it from /v1/models when the target is not published", async () => {
     const seen: SeenCall[] = [];
     const { app, store, secret } = await openGateway(seen, closers);
     const rawAlias = "\tgemini-3.8-flash  ";
     publish(store, "openai-compatible", "gemini-3.8-flash");
     store.upsertModelAlias("gemini-3.8-flash", "gpt-6.2-luna");
+    const listed = await app.inject({ method: "GET", url: "/v1/models", headers: bearer(secret) });
+    assert.equal(listed.statusCode, 200);
+    assert.deepEqual(listed.json().data, []);
     const response = await app.inject({
       method: "POST",
       url: "/v1/chat/completions",
@@ -352,6 +458,42 @@ describe("model alias admin API", () => {
     }
   });
 
+  it("lists only published aliases as unpriced in admin model prices", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "viate-alias-unpriced-"));
+    const store = await AdminStore.open(dataDir);
+    seedTestAdmin(store);
+    const app = await buildApp({
+      logger: false,
+      store,
+      pluginManager: plugins(),
+      providers: [handler("alpha", [])],
+      modelPrices: {
+        ready: true,
+        lookup: (modelId) =>
+          modelId === "1214"
+            ? { inputNanoPerMillion: 1_000_000_000, outputNanoPerMillion: 1_000_000_000 }
+            : null,
+      },
+    });
+    try {
+      publish(store, "alpha", "1214");
+      store.upsertModelAlias("deepseek-v4.1-flash", "1214");
+      store.upsertModelAlias("ghost-alias", "missing-target");
+      const session = await login(app);
+      const listed = await authed(app, session, { method: "GET", url: "/api/admin/model-prices" });
+      assert.equal(listed.statusCode, 200);
+      assert.deepEqual(listed.json().unpriced, ["deepseek-v4.1-flash"]);
+      store.setModelPriceOverride("deepseek-v4.1-flash", "1", "1");
+      const priced = await authed(app, session, { method: "GET", url: "/api/admin/model-prices" });
+      assert.equal(priced.statusCode, 200);
+      assert.deepEqual(priced.json().unpriced, []);
+    } finally {
+      await app.close();
+      store.close();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps special-character aliases distinct through admin CRUD and proxy routing", async (t) => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-alias-identity-"));
     const store = await AdminStore.open(dataDir);
@@ -431,8 +573,9 @@ function publish(store: AdminStore, providerId: string, modelId: string): void {
 }
 
 function channelKey(store: AdminStore, modelIds: string[]): string {
+  const slug = modelIds.join("-").replaceAll(/\s+/g, "_");
   const user = store.createUser({
-    email: `${modelIds.join("-")}@example.com`,
+    email: `${slug}@example.com`,
     name: modelIds.join("-"),
     password: "password1",
   });

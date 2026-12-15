@@ -32,6 +32,16 @@ describe("channel ratio", () => {
       () => parseChannelRule({ kind: "models", providerId: null, modelIds: [] }),
       (error: unknown) => error instanceof Error && error.message === "rule is empty",
     );
+    assert.deepEqual(parseChannelRule({ kind: "models", modelIds: ["  deepseek flash  "] }), {
+      kind: "models",
+      modelIds: ["deepseek flash"],
+    });
+    for (const bad of ["bad\tid", "bad\nid", "bad\rid", "bad\u0000id"]) {
+      assert.throws(
+        () => parseChannelRule({ kind: "models", modelIds: [bad] }),
+        (error: unknown) => error instanceof Error && error.message === "rule is invalid",
+      );
+    }
   });
 
   it("freezes a prefix rule to the chat models it covered", () => {

@@ -300,7 +300,8 @@ async function dispatch(
       return viateError(reply, 404, "unknown model");
     }
     const effectiveModel = requestedModel ? options.store.resolveModelAlias(requestedModel) : null;
-    if (effectiveModel !== requestedModel) {
+    const isAlias = Boolean(requestedModel && effectiveModel !== requestedModel);
+    if (isAlias) {
       rawAliasModel = rawModel;
     }
     if (capability === "audioTranscriptions" || capability === "audioSpeech") {
@@ -311,10 +312,18 @@ async function dispatch(
       throw Object.assign(new Error("channel not available"), { statusCode: 403 });
     }
     if (channel && options.store) {
-      if (
-        effectiveModel &&
-        !channelMatchesModel(channel.rule, parseRequestModel(effectiveModel, providers.keys()).modelId)
-      ) {
+      let channelModel: string | null = null;
+      if (requestedModel) {
+        if (isAlias) {
+          channelModel = requestedModel;
+        } else {
+          const parsed = parseRequestModel(requestedModel, providers.keys());
+          const shadowedByAlias =
+            parsed.kind === "pin" && options.store.resolveModelAlias(parsed.modelId) !== parsed.modelId;
+          channelModel = shadowedByAlias ? requestedModel : parsed.modelId;
+        }
+      }
+      if (channelModel && !channelMatchesModel(channel.rule, channelModel)) {
         throw Object.assign(new Error("model not available"), { statusCode: 403 });
       }
     }
@@ -323,12 +332,12 @@ async function dispatch(
       billedRatioDenominator = channel.ratioDenominator;
     }
     if (billUserId && options.store) {
-      if (effectiveModel) {
+      if (requestedModel) {
         const catalog = options.modelPrices;
         if (!catalog?.ready) {
           throw Object.assign(new Error("model prices unavailable"), { statusCode: 503 });
         }
-        const rate = catalog.lookup(effectiveModel);
+        const rate = catalog.lookup(requestedModel);
         if (!rate) {
           throw Object.assign(new Error("model price unavailable"), { statusCode: 400 });
         }

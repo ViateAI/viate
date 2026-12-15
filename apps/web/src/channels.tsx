@@ -1,15 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, isApiError, type AdminPlugin, type AdminPublishedModel, type ChannelRule, type ChannelView } from "./api";
+import { channelCatalog, type AliasEntry, type CatalogModel } from "./channel-catalog";
 import { ConfirmDialog } from "./dialog";
 import { EditDialog } from "./edit-dialog";
 import { PageActions } from "./page-actions";
 import { m } from "./paraglide/messages.js";
 import { actionFailure, type NoticeFn } from "./toast";
-
-type CatalogModel = {
-  id: string;
-  providers: string[];
-};
 
 export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
   const [channels, setChannels] = useState<ChannelView[] | null>(null);
@@ -28,8 +24,9 @@ export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
     Promise.all([
       api<{ models: AdminPublishedModel[] }>("/api/admin/published-models"),
       api<{ plugins: AdminPlugin[] }>("/api/admin/plugins"),
-    ]).then(([published, plugins]) => {
-      const models = channelCatalog(published.models);
+      api<{ aliases: AliasEntry[] }>("/api/admin/model-aliases"),
+    ]).then(([published, plugins, aliasResult]) => {
+      const models = channelCatalog(published.models, aliasResult.aliases);
       setCatalog(models);
       setProviders(providerChoices(plugins.plugins, models));
     }).catch((err) => setCatalogError(isApiError(err) ? err.message : m.error_load_models()));
@@ -241,15 +238,6 @@ function ChannelEditor({ channel, catalog, catalogError, providers, onCancel, on
         ) : null}
       </EditDialog>
   );
-}
-
-function channelCatalog(models: AdminPublishedModel[]): CatalogModel[] {
-  return models
-    .map((model) => ({
-      id: model.publicId,
-      providers: model.providers.map((provider) => provider.providerId),
-    }))
-    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 }
 
 function providerChoices(plugins: AdminPlugin[], models: CatalogModel[]): string[] {

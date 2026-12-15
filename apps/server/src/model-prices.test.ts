@@ -528,6 +528,17 @@ describe("model price catalog", () => {
         perRequestNano: 40_000_000,
       });
       assert.equal(store.getUser(user.id)?.balanceUsd, "0.96");
+      store.setModelPriceOverride("deepseek flash", "0.5", "1.5");
+      assert.deepEqual(catalog.lookup("deepseek flash"), {
+        inputNanoPerMillion: 500_000_000,
+        outputNanoPerMillion: 1_500_000_000,
+      });
+      for (const bad of ["bad\tid", "bad\nid", "bad\rid", "bad\u0000id"]) {
+        assert.throws(
+          () => store.setModelPriceOverride(bad, "1", "2"),
+          (error: unknown) => error instanceof Error && error.message === "model id is invalid",
+        );
+      }
     } finally {
       catalog.stop();
       store.close();

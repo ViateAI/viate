@@ -380,7 +380,7 @@
   "models_up": "Up",
   "models_down": "Down",
   "aliases_title": "Model aliases",
-  "aliases_hint": "A request for the alias is routed, priced, and limited as the target. One hop. Aliases are not listed on /v1/models.",
+  "aliases_hint": "Exposes the alias as a standalone model when its target is published. Routed one hop to the target, while priced and channel-checked as the alias.",
   "aliases_alias": "Alias",
   "aliases_target": "Target model",
   "aliases_alias_placeholder": "gemini-3.8-flash",
