@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useDialogDismiss } from "./dialog";
 import { formatCount, formatDateTime, formatRate } from "./format";
+import { Metric, MetricStrip } from "./metrics";
 import { m } from "./paraglide/messages.js";
 import { api, isApiError, type ClientApiKey, type Connection, type GatewayUser } from "./api";
 import { appendOlderRequests, olderPageBelongs } from "./requests-list";
@@ -686,7 +687,7 @@ function StatisticsView({
       <p className="meta">
         {m.requests_kept({ from: formatTime(data.from), to: formatTime(data.to) })}
       </p>
-      <div className="req-metrics">
+      <MetricStrip>
         <Metric label={m.requests_tab_requests()} value={formatCount(data.requests)} />
         <Metric label={m.requests_ledger_amount()} value={m.requests_usd_value({ amount: data.costUsd })} />
         <Metric label={m.requests_errors()} value={formatCount(data.errors)} />
@@ -701,7 +702,7 @@ function StatisticsView({
         <Metric label={m.requests_avg_duration()} value={formatDuration(data.avgDurationMs)} />
         <Metric label={m.requests_avg_first()} value={formatDuration(data.avgTtfbMs)} />
         <Metric label={m.requests_output_tps()} value={data.outputTps == null ? "—" : m.requests_tps_value({ value: formatTps(data.outputTps) })} />
-      </div>
+      </MetricStrip>
       {data.requests === 0 ? (
         <div className="empty">
           <strong>{m.requests_stats_empty()}</strong>
@@ -912,15 +913,6 @@ function RequestDetail({
           ) : null}
         </div>
       </div>
-    </div>
-  );
-}
-
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="req-metric">
-      <span>{label}</span>
-      <strong>{value}</strong>
     </div>
   );
 }

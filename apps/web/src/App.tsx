@@ -26,8 +26,9 @@ import { ConfirmDialog, useDialogDismiss } from "./dialog";
 import { EditDialog, keepEditorOnPop, useRefreshAfterWrite } from "./edit-dialog";
 import { formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
-import { m } from "./paraglide/messages.js";
 import { OAuthClientsPage } from "./oauth-clients";
+import { PageActions, PageActionsProvider, PageActionsSlot } from "./page-actions";
+import { m } from "./paraglide/messages.js";
 import { OAuthLoginPage, PortalApp } from "./portal";
 import { PricesPage } from "./prices";
 import { RequestsPage } from "./requests";
@@ -145,52 +146,42 @@ function Console() {
     if (exit.error) notices.push(exit.error, "error");
   }, [exit.error, notices.push]);
 
-  const wide = page === "models" || page === "requests";
+  const wide = page === "models" || page === "requests" || page === "prices";
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">V</span>
-          <div>
-            <div className="brand-name">Viate</div>
-            <div className="brand-sub">{m.admin_shell_brand()}</div>
+    <PageActionsProvider>
+      <div className="app-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">V</span>
+            <div>
+              <div className="brand-name">Viate</div>
+              <div className="brand-sub">{m.admin_shell_brand()}</div>
+            </div>
           </div>
-        </div>
-        <nav className="nav" aria-label={m.nav_label()}>
-          <NavButton page="plugins" current={page} onClick={openPage}>{m.nav_plugins()}</NavButton>
-          <NavButton page="connections" current={page} onClick={openPage}>{m.nav_connections()}</NavButton>
-          <NavButton page="balances" current={page} onClick={openPage}>{m.nav_balances()}</NavButton>
-          <NavButton page="models" current={page} onClick={openPage}>{m.nav_models()}</NavButton>
-          <NavButton page="prices" current={page} onClick={openPage}>{m.nav_prices()}</NavButton>
-          <NavButton page="channels" current={page} onClick={openPage}>{m.nav_channels()}</NavButton>
-          <NavButton page="users" current={page} onClick={openPage}>{m.nav_users()}</NavButton>
-          <NavButton page="oauth-clients" current={page} onClick={openPage}>{m.nav_oauth_clients()}</NavButton>
-          <NavButton page="api-keys" current={page} onClick={openPage}>{m.nav_api_keys()}</NavButton>
-          <NavButton page="requests" current={page} onClick={openPage}>{m.nav_requests()}</NavButton>
-          <NavButton page="logs" current={page} onClick={openPage}>{m.nav_logs()}</NavButton>
-        </nav>
-        <div className="sidebar-footer">
-          <button
-            className="ghost"
-            type="button"
-            onClick={exit.signOut}
-            disabled={exit.busy}
-          >
-            {m.action_log_out()}
-          </button>
-        </div>
-      </aside>
-      <main className={wide ? "main main--wide" : "main"}>
-        <div className="topbar">
-          <div className="page-heading">
-            <h1>{pageLabel(page)}</h1>
-            <p className="page-desc">{pageDescription(page)}</p>
-          </div>
-          <div className="topbar-actions">
-            <a className="console-link" href="/portal">{m.web_open_portal()}</a>
-            <LocaleSwitch />
+          <nav className="nav" aria-label={m.nav_label()}>
+            <NavGroup label={m.nav_group_providers()}>
+              <NavButton page="plugins" current={page} onClick={openPage}>{m.nav_plugins()}</NavButton>
+              <NavButton page="connections" current={page} onClick={openPage}>{m.nav_connections()}</NavButton>
+              <NavButton page="balances" current={page} onClick={openPage}>{m.nav_balances()}</NavButton>
+            </NavGroup>
+            <NavGroup label={m.nav_group_catalog()}>
+              <NavButton page="models" current={page} onClick={openPage}>{m.nav_models()}</NavButton>
+              <NavButton page="prices" current={page} onClick={openPage}>{m.nav_prices()}</NavButton>
+              <NavButton page="channels" current={page} onClick={openPage}>{m.nav_channels()}</NavButton>
+            </NavGroup>
+            <NavGroup label={m.nav_group_access()}>
+              <NavButton page="users" current={page} onClick={openPage}>{m.nav_users()}</NavButton>
+              <NavButton page="oauth-clients" current={page} onClick={openPage}>{m.nav_oauth_clients()}</NavButton>
+              <NavButton page="api-keys" current={page} onClick={openPage}>{m.nav_api_keys()}</NavButton>
+            </NavGroup>
+            <NavGroup label={m.nav_group_observe()}>
+              <NavButton page="requests" current={page} onClick={openPage}>{m.nav_requests()}</NavButton>
+              <NavButton page="logs" current={page} onClick={openPage}>{m.nav_logs()}</NavButton>
+            </NavGroup>
+          </nav>
+          <div className="sidebar-footer">
             <button
-              className="logout-mobile ghost"
+              className="ghost"
               type="button"
               onClick={exit.signOut}
               disabled={exit.busy}
@@ -198,70 +189,91 @@ function Console() {
               {m.action_log_out()}
             </button>
           </div>
-        </div>
-        {page === "plugins" ? <PluginsPage onNotice={notices.push} /> : null}
-        {page === "connections" ? (
-          <ConnectionsPage
-            onNotice={notices.push}
-            onManageModels={(connectionId) => {
-              setSelectedConnectionId(connectionId);
-              openPage("models");
-            }}
-            onOpenBalance={(connectionId) => {
-              setBalanceConnectionId(connectionId);
-              openPage("balances");
-            }}
-            editConnectionId={editConnectionId}
-            onEditHandled={() => setEditConnectionId(null)}
-          />
-        ) : null}
-        {page === "balances" ? (
-          <BalancesPage
-            focusId={balanceConnectionId}
-            onNotice={notices.push}
-            onConfigure={(connectionId) => {
-              setEditConnectionId(connectionId);
-              openPage("connections");
-            }}
-          />
-        ) : null}
-        {page === "models" ? (
-          <ModelsPage
-            onNotice={notices.push}
-            selectedConnectionId={selectedConnectionId}
-            onSelectConnection={setSelectedConnectionId}
-          />
-        ) : null}
-        {page === "prices" ? <PricesPage onNotice={notices.push} /> : null}
-        {page === "channels" ? <ChannelsPage onNotice={notices.push} /> : null}
-        {page === "users" ? <UsersPage onNotice={notices.push} /> : null}
-        {page === "oauth-clients" ? <OAuthClientsPage onNotice={notices.push} /> : null}
-        {page === "api-keys" ? <ApiKeysPage onNotice={notices.push} /> : null}
-        {page === "requests" ? <RequestsPage /> : null}
-        {page === "logs" ? <LogsPage /> : null}
-      </main>
-      <nav className="mobile-nav" aria-label={m.nav_label()}>
-        <NavButton page="plugins" current={page} onClick={openPage}>{m.nav_plugins()}</NavButton>
-        <NavButton page="connections" current={page} onClick={openPage}>{m.nav_connections()}</NavButton>
-        <NavButton page="models" current={page} onClick={openPage}>{m.nav_models()}</NavButton>
-        <NavButton page="requests" current={page} onClick={openPage}>{m.nav_requests()}</NavButton>
-        <button
-          type="button"
-          aria-expanded={moreOpen}
-          aria-current={MORE_PAGES.includes(page) ? "page" : undefined}
-          onClick={() => setMoreOpen(true)}
-        >
-          {m.nav_more()}
-        </button>
-      </nav>
-      {moreOpen ? <MobileMoreSheet page={page} onClose={() => setMoreOpen(false)} onOpen={openPage} /> : null}
-      <ToastViewport
-        items={notices.items}
-        onDismiss={notices.dismiss}
-        onPause={notices.pause}
-        onResume={notices.resume}
-      />
-    </div>
+        </aside>
+        <main className={wide ? "main main--wide" : "main"}>
+          <div className="topbar">
+            <div className="page-heading">
+              <h1>{pageLabel(page)}</h1>
+              <p className="page-desc">{pageDescription(page)}</p>
+            </div>
+            <div className="topbar-actions">
+              <PageActionsSlot />
+              <a className="console-link" href="/portal">{m.web_open_portal()}</a>
+              <LocaleSwitch />
+              <button
+                className="logout-mobile ghost"
+                type="button"
+                onClick={exit.signOut}
+                disabled={exit.busy}
+              >
+                {m.action_log_out()}
+              </button>
+            </div>
+          </div>
+          {page === "plugins" ? <PluginsPage onNotice={notices.push} /> : null}
+          {page === "connections" ? (
+            <ConnectionsPage
+              onNotice={notices.push}
+              onManageModels={(connectionId) => {
+                setSelectedConnectionId(connectionId);
+                openPage("models");
+              }}
+              onOpenBalance={(connectionId) => {
+                setBalanceConnectionId(connectionId);
+                openPage("balances");
+              }}
+              editConnectionId={editConnectionId}
+              onEditHandled={() => setEditConnectionId(null)}
+            />
+          ) : null}
+          {page === "balances" ? (
+            <BalancesPage
+              focusId={balanceConnectionId}
+              onNotice={notices.push}
+              onConfigure={(connectionId) => {
+                setEditConnectionId(connectionId);
+                openPage("connections");
+              }}
+            />
+          ) : null}
+          {page === "models" ? (
+            <ModelsPage
+              onNotice={notices.push}
+              selectedConnectionId={selectedConnectionId}
+              onSelectConnection={setSelectedConnectionId}
+            />
+          ) : null}
+          {page === "prices" ? <PricesPage onNotice={notices.push} /> : null}
+          {page === "channels" ? <ChannelsPage onNotice={notices.push} /> : null}
+          {page === "users" ? <UsersPage onNotice={notices.push} /> : null}
+          {page === "oauth-clients" ? <OAuthClientsPage onNotice={notices.push} /> : null}
+          {page === "api-keys" ? <ApiKeysPage onNotice={notices.push} /> : null}
+          {page === "requests" ? <RequestsPage /> : null}
+          {page === "logs" ? <LogsPage /> : null}
+        </main>
+        <nav className="mobile-nav" aria-label={m.nav_label()}>
+          <NavButton page="plugins" current={page} onClick={openPage}>{m.nav_plugins()}</NavButton>
+          <NavButton page="connections" current={page} onClick={openPage}>{m.nav_connections()}</NavButton>
+          <NavButton page="models" current={page} onClick={openPage}>{m.nav_models()}</NavButton>
+          <NavButton page="requests" current={page} onClick={openPage}>{m.nav_requests()}</NavButton>
+          <button
+            type="button"
+            aria-expanded={moreOpen}
+            aria-current={MORE_PAGES.includes(page) ? "page" : undefined}
+            onClick={() => setMoreOpen(true)}
+          >
+            {m.nav_more()}
+          </button>
+        </nav>
+        {moreOpen ? <MobileMoreSheet page={page} onClose={() => setMoreOpen(false)} onOpen={openPage} /> : null}
+        <ToastViewport
+          items={notices.items}
+          onDismiss={notices.dismiss}
+          onPause={notices.pause}
+          onResume={notices.resume}
+        />
+      </div>
+    </PageActionsProvider>
   );
 }
 
@@ -329,6 +341,15 @@ function NavButton({
     >
       {children}
     </a>
+  );
+}
+
+function NavGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="nav-group" role="group" aria-label={label}>
+      <p className="nav-group-label" aria-hidden="true">{label}</p>
+      {children}
+    </div>
   );
 }
 
@@ -424,12 +445,12 @@ function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
 
   return (
     <section className="stack">
-      <div className="row-actions">
+      <PageActions>
         <button className="primary" type="button" disabled={busy || !plugins} onClick={() => {
           onNotice(null);
           setEditor({});
         }}>{m.action_install()}</button>
-      </div>
+      </PageActions>
       {pending ? (
         <div className="banner warn banner-actions">
           <span>{m.plugins_pending()}</span>
@@ -754,11 +775,11 @@ function ConnectionsPage({
 
   return (
     <section className="stack">
-      <div className="toolbar">
+      <PageActions>
         <button className="primary" type="button" onClick={() => setCreating(true)}>
           {m.connections_new()}
         </button>
-      </div>
+      </PageActions>
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {connections === null ? <p className="empty">{m.connections_loading()}</p> : null}
       {connections && connections.length === 0 ? (

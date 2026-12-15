@@ -3,6 +3,8 @@ import { formatMoney, formatNumber as formatLocaleNumber, formatRelativeTime } f
 import { m } from "./paraglide/messages.js";
 import { api, isApiError, type SubscriptionLevel, type SubscriptionUsageView, type SubscriptionView } from "./api";
 import { autoRefreshWaves, canAutoRefresh, refreshProviderSequence, sameProviderGapMs } from "./balance-refresh";
+import { Metric, MetricStrip } from "./metrics";
+import { PageActions } from "./page-actions";
 import { type NoticeFn } from "./toast";
 
 const MODEL_PREVIEW = 6;
@@ -117,20 +119,16 @@ export function BalancesPage({
   const sorted = [...(subscriptions ?? [])].sort(
     (left, right) => attention(left) - attention(right) || left.displayLabel.localeCompare(right.displayLabel),
   );
-  const reporting = sorted.filter((item) => item.status === "ok").length;
-  const exhausted = sorted.filter((item) => item.level === "exhausted").length;
-  const low = sorted.filter((item) => item.level === "low").length;
-  const failed = sorted.filter((item) => item.status === "failed").length;
-  const summary = [
-    reporting > 0 ? m.balances_summary_reporting({ count: String(reporting) }) : null,
-    exhausted > 0 ? m.balances_summary_exhausted({ count: String(exhausted) }) : null,
-    low > 0 ? m.balances_summary_low({ count: String(low) }) : null,
-    failed > 0 ? m.balances_summary_failed({ count: String(failed) }) : null,
-  ].filter((item) => item !== null);
+  const unreported = sorted.filter((item) => item.support === "unsupported");
+  const reported = sorted.filter((item) => item.support !== "unsupported");
+  const reporting = reported.filter((item) => item.status === "ok").length;
+  const exhausted = reported.filter((item) => item.level === "exhausted").length;
+  const low = reported.filter((item) => item.level === "low").length;
+  const failed = reported.filter((item) => item.status === "failed").length;
 
   return (
     <section className="stack">
-      <div className="toolbar">
+      <PageActions>
         <button
           type="button"
           disabled={bulk !== null || sorted.every((item) => !canRefresh(item))}
@@ -157,9 +155,16 @@ export function BalancesPage({
         >
           {bulk ? bulk : m.action_refresh_all()}
         </button>
-      </div>
+      </PageActions>
       {error ? <p className="banner error" role="alert">{error.message}</p> : null}
-      {summary.length > 0 ? <p className="meta">{summary.join(" · ")}</p> : null}
+      {sorted.length > 0 ? (
+        <MetricStrip>
+          <Metric label={m.balances_stat_reporting()} value={String(reporting)} />
+          {exhausted > 0 ? <Metric label={m.balances_stat_exhausted()} value={String(exhausted)} tone="warn" /> : null}
+          {low > 0 ? <Metric label={m.balances_stat_low()} value={String(low)} tone="warn" /> : null}
+          {failed > 0 ? <Metric label={m.balances_stat_failed()} value={String(failed)} tone="error" /> : null}
+        </MetricStrip>
+      ) : null}
       {subscriptions === null && !error ? <p className="empty">{m.balances_loading()}</p> : null}
       {subscriptions && subscriptions.length === 0 ? (
         <div className="empty">
@@ -167,9 +172,9 @@ export function BalancesPage({
           {m.balances_empty_body()}
         </div>
       ) : null}
-      {sorted.length > 0 ? (
+      {reported.length > 0 ? (
         <div className="resource-list">
-          {sorted.map((view) => {
+          {reported.map((view) => {
             const open = detailsOpen[view.connectionId] === true;
             const urgent = view.usages.length > 0 ? worstUsage(view.usages) : null;
             return (
@@ -178,16 +183,14 @@ export function BalancesPage({
                 id={`balance-${view.connectionId}`}
                 key={view.connectionId}
               >
-                <div className="resource-main">
+                <div className="balance-identity">
                   <div className="resource-title-row">
                     <h2>{view.displayLabel || view.providerId}</h2>
                     <StatusText tone={view.active ? "ok" : "neutral"}>{view.active ? m.status_active() : m.status_inactive()}</StatusText>
                     <StatusText tone={statusTone(view)}>{statusLabel(view)}</StatusText>
                   </div>
                   <p className="meta">{view.plan ? `${view.plan} · ${view.providerId}` : view.providerId}</p>
-                  {view.error ? <p className="status warn" role="alert">{view.error}</p> : null}
                   {view.status === "ok" && view.usages.length === 0 ? <p className="meta">{m.balances_no_usage()}</p> : null}
-                  {urgent && !open ? <UsageRow usage={urgent} /> : null}
                   <p className="meta">
                     {view.fetchedAt ? (
                       <span title={view.fetchedAt}>
@@ -195,12 +198,13 @@ export function BalancesPage({
                           ? m.balances_updated_stale({ time: formatRelativeTime(view.fetchedAt) })
                           : m.balances_updated({ time: formatRelativeTime(view.fetchedAt) })}
                       </span>
-                    ) : view.support === "supported" ? (
-                      m.balances_not_fetched()
                     ) : (
-                      m.balances_unsupported()
+                      m.balances_not_fetched()
                     )}
                   </p>
+                </div>
+                <div className="balance-quota">
+                  {urgent && !open ? <UsageRow usage={urgent} /> : null}
                 </div>
                 <div className="row-actions">
                   {view.usages.length > 0 ? (
@@ -221,6 +225,7 @@ export function BalancesPage({
                     </button>
                   ) : null}
                 </div>
+                {view.error ? <p className="status warn balance-error" role="alert">{view.error}</p> : null}
                 {open ? (
                   <div className="balance-details">
                     {usageGroups(view.usages).map((group) => {
@@ -260,6 +265,22 @@ export function BalancesPage({
           })}
         </div>
       ) : null}
+      {unreported.length > 0 ? (
+        <section className="resource-list resource-list--quiet">
+          <h2 className="list-caption">{m.balances_group_unreported({ count: String(unreported.length) })}</h2>
+          {unreported.map((view) => (
+            <article className="resource quiet-row" id={`balance-${view.connectionId}`} key={view.connectionId}>
+              <div className="resource-main">
+                <div className="resource-title-row">
+                  <h2>{view.displayLabel || view.providerId}</h2>
+                  <StatusText tone="neutral">{m.status_not_reported()}</StatusText>
+                </div>
+                <p className="meta">{view.plan ? `${view.plan} · ${view.providerId}` : view.providerId}</p>
+              </div>
+            </article>
+          ))}
+        </section>
+      ) : null}
     </section>
   );
 }
@@ -268,11 +289,11 @@ function UsageRow({ usage }: { usage: SubscriptionUsageView }) {
   const percent = meterPercent(usage);
   return (
     <div className="usage-row">
-      <div className="usage-label">
-        <span>{usage.label}</span>
-        <span>{usageText(usage)}</span>
+      <div className="usage-head">
+        <span className="usage-name">{usage.label}</span>
         {usage.level === "low" || usage.level === "exhausted" ? <StatusText tone="warn">{usage.level === "low" ? m.status_low() : m.status_exhausted()}</StatusText> : null}
       </div>
+      <span className="usage-value">{usageText(usage)}</span>
       {percent === null ? null : (
         <div
           className={`usage-meter ${usage.level === "ok" ? "" : usage.level}`}

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, isApiError } from "./api";
 import { ConfirmDialog } from "./dialog";
 import { EditDialog } from "./edit-dialog";
+import { PageActions } from "./page-actions";
 import { m } from "./paraglide/messages.js";
 import { actionFailure, type NoticeFn } from "./toast";
 
@@ -67,12 +68,14 @@ export function PricesPage({ onNotice }: { onNotice: NoticeFn }) {
 
   return (
     <section className="stack">
-      <div className="resource-section-heading">
-        <h2 className="prices-result-heading" tabIndex={-1} ref={manualPricesHeading}>{m.prices_title()}</h2>
+      <PageActions>
         <button className="primary" type="button" disabled={stale} onClick={() => {
           onNotice(null);
           setEditor({});
         }}>{m.edit_price_add()}</button>
+      </PageActions>
+      <div className="resource-section-heading">
+        <h2 className="prices-result-heading" tabIndex={-1} ref={manualPricesHeading}>{m.prices_title()}</h2>
       </div>
       {refreshState === "failed" ? (
         <div className="banner warn edit-refresh">

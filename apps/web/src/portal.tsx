@@ -17,6 +17,7 @@ import { ConfirmDialog } from "./dialog";
 import { EditDialog, keepEditorOnPop, Modal } from "./edit-dialog";
 import { formatCount, formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
+import { PageActions, PageActionsProvider, PageActionsSlot } from "./page-actions";
 import { m } from "./paraglide/messages.js";
 import { PlaygroundPage } from "./playground";
 import { actionFailure, type NoticeFn } from "./toast";
@@ -198,59 +199,63 @@ function PortalHome({
   }, [exit.error, notices.push]);
 
   const narrow = page === "account" || page === "activity";
+  const mainClass = narrow ? "main main--narrow" : page === "playground" ? "main main--wide" : "main";
   return (
-    <div className="app-shell portal-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">V</span>
-          <div>
-            <div className="brand-name">Viate</div>
-            <div className="brand-sub">{m.portal_brand()}</div>
-            <p className="sidebar-user">{user.email}</p>
+    <PageActionsProvider>
+      <div className="app-shell portal-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">V</span>
+            <div>
+              <div className="brand-name">Viate</div>
+              <div className="brand-sub">{m.portal_brand()}</div>
+              <p className="sidebar-user">{user.email}</p>
+            </div>
           </div>
-        </div>
-        <nav className="nav" aria-label={m.portal_login_title()}>
-          <PortalNav page={page} onNavigate={openPage} />
-        </nav>
-        <div className="sidebar-footer">
-          <button className="ghost" type="button" disabled={exit.busy} onClick={exit.signOut}>
-            {m.action_log_out()}
-          </button>
-        </div>
-      </aside>
-      <main className={narrow ? "main main--narrow" : "main"}>
-        <div className="topbar">
-          <div className="page-heading">
-            <h1>{pageLabel(page)}</h1>
-            <p className="meta portal-identity">{user.email}</p>
-            <p className="page-desc">
-              {pageDescription(page)}
-            </p>
-          </div>
-          <div className="topbar-actions">
-            {page === "account" ? null : <BalanceChip balance={user.balanceUsd} />}
-            {canAdmin ? <a className="console-link" href="/admin">{m.web_open_admin()}</a> : null}
-            <LocaleSwitch />
-            <button className="logout-mobile ghost" type="button" disabled={exit.busy} onClick={exit.signOut}>
+          <nav className="nav" aria-label={m.portal_login_title()}>
+            <PortalNav page={page} onNavigate={openPage} />
+          </nav>
+          <div className="sidebar-footer">
+            <button className="ghost" type="button" disabled={exit.busy} onClick={exit.signOut}>
               {m.action_log_out()}
             </button>
           </div>
-        </div>
-        {page === "keys" ? <KeysPanel onNotice={notices.push} /> : null}
-        {page === "playground" ? <PlaygroundPage /> : null}
-        {page === "activity" ? <ActivityPage onUser={onUser} /> : null}
-        {page === "account" ? <AccountPage user={user} onUser={onUser} /> : null}
-      </main>
-      <nav className="mobile-nav" aria-label={m.portal_login_title()}>
-        <PortalNav page={page} onNavigate={openPage} />
-      </nav>
-      <ToastViewport
-        items={notices.items}
-        onDismiss={notices.dismiss}
-        onPause={notices.pause}
-        onResume={notices.resume}
-      />
-    </div>
+        </aside>
+        <main className={mainClass}>
+          <div className="topbar">
+            <div className="page-heading">
+              <h1>{pageLabel(page)}</h1>
+              <p className="meta portal-identity">{user.email}</p>
+              <p className="page-desc">
+                {pageDescription(page)}
+              </p>
+            </div>
+            <div className="topbar-actions">
+              <PageActionsSlot />
+              {page === "account" ? null : <BalanceChip balance={user.balanceUsd} />}
+              {canAdmin ? <a className="console-link" href="/admin">{m.web_open_admin()}</a> : null}
+              <LocaleSwitch />
+              <button className="logout-mobile ghost" type="button" disabled={exit.busy} onClick={exit.signOut}>
+                {m.action_log_out()}
+              </button>
+            </div>
+          </div>
+          {page === "keys" ? <KeysPanel onNotice={notices.push} /> : null}
+          {page === "playground" ? <PlaygroundPage /> : null}
+          {page === "activity" ? <ActivityPage onUser={onUser} /> : null}
+          {page === "account" ? <AccountPage user={user} onUser={onUser} /> : null}
+        </main>
+        <nav className="mobile-nav" aria-label={m.portal_login_title()}>
+          <PortalNav page={page} onNavigate={openPage} />
+        </nav>
+        <ToastViewport
+          items={notices.items}
+          onDismiss={notices.dismiss}
+          onPause={notices.pause}
+          onResume={notices.resume}
+        />
+      </div>
+    </PageActionsProvider>
   );
 }
 
@@ -308,16 +313,18 @@ function AccountPage({ user, onUser }: { user: GatewayUser; onUser: (user: Gatew
 
   return (
     <section className="stack">
-      {error ? <p className="banner error" role="alert">{error}</p> : null}
-      <p className="portal-balance">
-        <span className="visually-hidden">{m.portal_balance_label()} </span>
-        <span className="portal-balance-amount">{user.balanceUsd}</span>
-        <span className="portal-balance-unit">USD</span>
-      </p>
-      <p className="meta">{user.email} · {user.name}</p>
-      <div className="row-actions">
+      <PageActions>
         <button type="button" onClick={() => setChangingPassword(true)}>{m.portal_change_password()}</button>
-      </div>
+      </PageActions>
+      {error ? <p className="banner error" role="alert">{error}</p> : null}
+      <section className="panel account-summary">
+        <p className="portal-balance">
+          <span className="visually-hidden">{m.portal_balance_label()} </span>
+          <span className="portal-balance-amount">{user.balanceUsd}</span>
+          <span className="portal-balance-unit">USD</span>
+        </p>
+        <p className="meta">{user.email} · {user.name}</p>
+      </section>
       <PaymentPanel onUser={onUser} />
       {changingPassword ? (
         <PasswordPanel user={user.email} onCancel={() => setChangingPassword(false)} onSaved={() => setPasswordChanged(true)} />
@@ -676,10 +683,10 @@ function KeysPanel({ onNotice }: { onNotice: NoticeFn }) {
 
   return (
     <section className="stack portal-keys">
-      {error ? <p className="banner error" role="alert">{error}</p> : null}
-      <div className="row-actions">
+      <PageActions>
         <button type="button" className="primary" disabled={!keys || !channels?.length} onClick={() => setCreating(true)}>{m.action_create_key()}</button>
-      </div>
+      </PageActions>
+      {error ? <p className="banner error" role="alert">{error}</p> : null}
       {keys === null && !error ? <p className="meta">{m.portal_keys_loading()}</p> : null}
       {keys && keys.length === 0 ? <p className="meta">{m.portal_keys_empty()}</p> : null}
       {keys && keys.length > 0 ? <div className="resource-list">{keys.map((key) => {

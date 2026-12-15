@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, isApiError, type AdminPlugin, type AdminPublishedModel, type ChannelRule, type ChannelView } from "./api";
 import { ConfirmDialog } from "./dialog";
 import { EditDialog } from "./edit-dialog";
+import { PageActions } from "./page-actions";
 import { m } from "./paraglide/messages.js";
 import { actionFailure, type NoticeFn } from "./toast";
 
@@ -41,9 +42,9 @@ export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
 
   return (
     <section className="stack">
-      <div className="row-actions">
+      <PageActions>
         <button className="primary" type="button" disabled={!channels} onClick={() => openEditor()}>{m.action_create_channel()}</button>
-      </div>
+      </PageActions>
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {channels === null && !error ? <p className="meta">{m.channels_loading()}</p> : null}
       {channels && channels.length === 0 ? <p className="meta">{m.channels_empty()}</p> : null}

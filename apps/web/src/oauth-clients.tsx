@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, isApiError } from "./api";
 import { ConfirmDialog } from "./dialog";
 import { EditDialog, Modal } from "./edit-dialog";
+import { PageActions } from "./page-actions";
 import { m } from "./paraglide/messages.js";
 import { actionFailure, type NoticeFn } from "./toast";
 
@@ -46,9 +47,9 @@ export function OAuthClientsPage({ onNotice }: { onNotice: NoticeFn }) {
 
   return (
     <section className="stack">
-      <div className="row-actions">
+      <PageActions>
         <button className="primary" type="button" disabled={!clients} onClick={() => openEditor()}>{m.oauth_action_create()}</button>
-      </div>
+      </PageActions>
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {clients === null && !error ? <p className="meta">{m.oauth_clients_loading()}</p> : null}
       {clients && clients.length === 0 ? <p className="meta">{m.oauth_clients_empty()}</p> : null}

@@ -4,6 +4,7 @@ import { api, isApiError, type GatewayUser, type LedgerEntry } from "./api";
 import { ConfirmDialog, useDialogDismiss } from "./dialog";
 import { EditDialog, useRefreshAfterWrite } from "./edit-dialog";
 import { formatDateTime } from "./format";
+import { PageActions } from "./page-actions";
 import { m } from "./paraglide/messages.js";
 import { type NoticeFn } from "./toast";
 
@@ -22,12 +23,12 @@ export function UsersPage({ onNotice }: { onNotice: NoticeFn }) {
 
   return (
     <section className="stack">
-      <div className="row-actions">
+      <PageActions>
         <button className="primary" type="button" disabled={!users} onClick={() => {
           onNotice(null);
           setCreating(true);
         }}>{m.action_create_customer()}</button>
-      </div>
+      </PageActions>
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {users === null && !error ? <p className="empty">{m.users_loading()}</p> : null}
       {users && users.length === 0 ? (
