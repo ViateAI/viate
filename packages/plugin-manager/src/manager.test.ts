@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { PluginManager } from "./manager.js";
-import { activeDir, pendingDir } from "./paths.js";
+import { generationDir, generationsDir } from "./paths.js";
 import { readState } from "./state.js";
 
 const FIXTURES = join(fileURLToPath(new URL("../test/fixtures", import.meta.url)));
 
 describe("PluginManager tarball lifecycle", { timeout: 120_000 }, () => {
-  it("installs a local tarball into pending, lists from disk, and does not mutate live node_modules", async () => {
+  it("commits an install into a generation that is live without a restart", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-plugins-"));
     const packDir = await mkdtemp(join(tmpdir(), "viate-pack-"));
     try {
@@ -25,96 +25,83 @@ describe("PluginManager tarball lifecycle", { timeout: 120_000 }, () => {
       assert.equal(afterAdd[0]?.version, "1.0.0");
       assert.equal(afterAdd[0]?.id, "fixture-ok");
       assert.equal(afterAdd[0]?.source, tarball);
-      assert.equal(afterAdd[0]?.status, "pending");
-      assert.equal(await exists(join(activeDir(dataDir), "node_modules", "@viate-test", "ok-plugin")), false);
-      assert.equal(
-        await exists(join(pendingDir(dataDir), "node_modules", "@viate-test", "ok-plugin")),
-        true,
-      );
-      assert.equal(
-        await exists(join(pendingDir(dataDir), "node_modules", "@viate-test", "ok-plugin", "SCRIPT_RAN")),
-        false,
-      );
+      assert.equal(afterAdd[0]?.status, "active");
 
-      const listed = await manager.list();
+      const state = await readState(dataDir);
+      assert.ok(state.activeGeneration);
+      assert.equal(state.pending, null);
+      const packageDir = join(
+        generationDir(dataDir, state.activeGeneration!),
+        "node_modules",
+        "@viate-test",
+        "ok-plugin",
+      );
+      assert.equal(await exists(packageDir), true);
+      assert.equal(await exists(join(packageDir, "SCRIPT_RAN")), false);
+      assert.deepEqual(await readdir(generationsDir(dataDir)), [state.activeGeneration]);
+
       assert.deepEqual(
-        listed.map((plugin) => ({ name: plugin.name, status: plugin.status, source: plugin.source })),
-        [{ name: "@viate-test/ok-plugin", status: "pending", source: tarball }],
+        (await manager.list()).map((plugin) => ({ name: plugin.name, status: plugin.status })),
+        [{ name: "@viate-test/ok-plugin", status: "active" }],
       );
-
-      await manager.applyPendingAtStartup();
-      const afterApply = await manager.list();
-      assert.equal(afterApply[0]?.status, "active");
-      assert.equal(afterApply[0]?.source, tarball);
-      assert.equal(
-        await exists(join(activeDir(dataDir), "node_modules", "@viate-test", "ok-plugin")),
-        true,
-      );
-      assert.equal(await exists(pendingDir(dataDir)), false);
 
       const afterRemove = await manager.remove("@viate-test/ok-plugin");
       assert.equal(afterRemove.length, 0);
-      await manager.applyPendingAtStartup();
-      assert.equal((await manager.list()).length, 0);
-      assert.equal(
-        await exists(join(activeDir(dataDir), "node_modules", "@viate-test", "ok-plugin")),
-        false,
-      );
+      const emptied = await readState(dataDir);
+      assert.notEqual(emptied.activeGeneration, state.activeGeneration);
+      assert.deepEqual(await manager.list(), []);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
       await rm(packDir, { recursive: true, force: true });
     }
   });
 
-  it("keeps the previous active install when add fails", async () => {
+  it("keeps the committed generation and state when add fails", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-plugins-fail-"));
     const packDir = await mkdtemp(join(tmpdir(), "viate-pack-fail-"));
     try {
       const tarball = await packFixture("ok-plugin", packDir);
       const manager = new PluginManager({ dataDir });
       await manager.add(tarball);
-      await manager.applyPendingAtStartup();
-      const before = await manager.list();
-      assert.equal(before.length, 1);
+      const before = await readState(dataDir);
+      assert.equal((await manager.list()).length, 1);
 
       await assert.rejects(() => manager.add(join(packDir, "missing-package.tgz")));
 
-      const afterFail = await manager.list();
-      assert.equal(afterFail.length, 1);
-      assert.equal(afterFail[0]?.name, "@viate-test/ok-plugin");
-      assert.equal(afterFail[0]?.status, "active");
+      const after = await readState(dataDir);
+      assert.equal(after.activeGeneration, before.activeGeneration);
+      assert.deepEqual(after.plugins, before.plugins);
+      const listed = await manager.list();
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0]?.status, "active");
       assert.equal(
-        await exists(join(activeDir(dataDir), "node_modules", "@viate-test", "ok-plugin")),
+        await exists(join(generationDir(dataDir, before.activeGeneration!), "node_modules", "@viate-test", "ok-plugin")),
         true,
       );
-      const state = await readState(dataDir);
-      assert.equal(state.pending, null);
-      assert.equal(state.plugins[0]?.name, "@viate-test/ok-plugin");
+      assert.deepEqual(await readdir(generationsDir(dataDir)), [before.activeGeneration]);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
       await rm(packDir, { recursive: true, force: true });
     }
   });
 
-  it("rejects a tarball without viate.entry and leaves the previous active install", async () => {
+  it("rejects a tarball without viate.entry and leaves the committed generation", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "viate-plugins-noentry-"));
     const packDir = await mkdtemp(join(tmpdir(), "viate-pack-noentry-"));
     try {
       const manager = new PluginManager({ dataDir });
-      const ok = await packFixture("ok-plugin", packDir);
-      await manager.add(ok);
-      await manager.applyPendingAtStartup();
+      await manager.add(await packFixture("ok-plugin", packDir));
+      const before = await readState(dataDir);
 
       const invalid = await packFixture("no-entry-plugin", packDir);
       await assert.rejects(() => manager.add(invalid), /missing viate.entry/);
 
+      assert.equal((await readState(dataDir)).activeGeneration, before.activeGeneration);
       const listed = await manager.list();
       assert.equal(listed.length, 1);
       assert.equal(listed[0]?.name, "@viate-test/ok-plugin");
       assert.equal(listed[0]?.status, "active");
-      const state = await readState(dataDir);
-      assert.equal(state.pending, null);
-      assert.equal(await exists(pendingDir(dataDir)), false);
+      assert.deepEqual(await readdir(generationsDir(dataDir)), [before.activeGeneration]);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
       await rm(packDir, { recursive: true, force: true });
@@ -142,9 +129,10 @@ describe("PluginManager tarball lifecycle", { timeout: 120_000 }, () => {
       const afterAdd = await manager.add(tarball);
       assert.equal(afterAdd.length, 1);
       assert.equal(afterAdd[0]?.id, "fixture-sdk");
-      assert.equal(afterAdd[0]?.status, "pending");
+      assert.equal(afterAdd[0]?.status, "active");
+      const state = await readState(dataDir);
       assert.equal(
-        await exists(join(pendingDir(dataDir), "node_modules", "@viateai", "sdk")),
+        await exists(join(generationDir(dataDir, state.activeGeneration!), "node_modules", "@viateai", "sdk")),
         false,
       );
     } finally {

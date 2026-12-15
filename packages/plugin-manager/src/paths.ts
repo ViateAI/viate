@@ -21,22 +21,32 @@ export function statePath(dataDir: string): string {
   return join(pluginRoot(dataDir), "state.json");
 }
 
-export function activeDir(dataDir: string): string {
+export function generationsDir(dataDir: string): string {
+  return join(pluginRoot(dataDir), "generations");
+}
+
+export function generationDir(dataDir: string, generation: string): string {
+  return join(generationsDir(dataDir), generation);
+}
+
+/** Scratch workspace for an in-progress install; renamed into a generation on commit. */
+export function workDir(dataDir: string): string {
+  return join(pluginRoot(dataDir), "work");
+}
+
+export function generationReadyPath(dir: string): string {
+  return join(dir, ".viate-ready");
+}
+
+// Pre-hot-swap layout, read only by migration in PluginManager.initialize().
+export function legacyActiveDir(dataDir: string): string {
   return join(pluginRoot(dataDir), "active");
 }
 
-export function pendingDir(dataDir: string): string {
+export function legacyPendingDir(dataDir: string): string {
   return join(pluginRoot(dataDir), "pending");
 }
 
-export function pendingWorkDir(dataDir: string): string {
-  return join(pluginRoot(dataDir), "pending-work");
-}
-
-export function activeBackupDir(dataDir: string): string {
-  return join(pluginRoot(dataDir), "active.bak");
-}
-
-export function pendingReadyPath(dataDir: string): string {
-  return join(pendingDir(dataDir), ".viate-ready");
+export function legacyPendingReadyPath(dataDir: string): string {
+  return join(legacyPendingDir(dataDir), ".viate-ready");
 }

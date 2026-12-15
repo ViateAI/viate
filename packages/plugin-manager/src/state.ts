@@ -20,7 +20,10 @@ export type PendingOperation = {
 
 export type PluginState = {
   version: 1;
+  /** Committed generation directory under `plugins/generations/`; null means no plugins. */
+  activeGeneration: string | null;
   plugins: InstalledPluginRecord[];
+  /** Written only by pre-hot-swap versions; migrated away by PluginManager.initialize(). */
   pending: PendingOperation | null;
 };
 
@@ -34,7 +37,7 @@ export async function readState(dataDir: string): Promise<PluginState> {
     return normalizeState(parsed);
   } catch (error) {
     if (isErrno(error, "ENOENT")) {
-      return { version: 1, plugins: [], pending: null };
+      return { version: 1, activeGeneration: null, plugins: [], pending: null };
     }
     throw error;
   }
@@ -48,34 +51,35 @@ export async function writeState(dataDir: string, state: PluginState): Promise<v
   await rename(tmp, path);
 }
 
-function normalizeState(state: PluginState): PluginState {
-  if (!state.pending) {
-    return state;
-  }
+type StoredState = Omit<PluginState, "activeGeneration" | "pending"> & {
+  activeGeneration?: unknown;
+  pending?: unknown;
+};
+
+function normalizeState(state: StoredState): PluginState {
+  const pending = state.pending === null || state.pending === undefined ? null : state.pending;
   return {
-    ...state,
-    pending: {
-      ...state.pending,
-      ready: state.pending.ready === true,
-      plugins: Array.isArray(state.pending.plugins) ? state.pending.plugins : [],
-    },
+    version: 1,
+    activeGeneration: typeof state.activeGeneration === "string" ? state.activeGeneration : null,
+    plugins: Array.isArray(state.plugins) ? state.plugins : [],
+    pending: isPendingOperation(pending)
+      ? {
+          ...pending,
+          ready: pending.ready === true,
+          plugins: Array.isArray(pending.plugins) ? pending.plugins : [],
+        }
+      : null,
   };
 }
 
-function isPluginState(value: unknown): value is PluginState {
+function isPluginState(value: unknown): value is StoredState {
   if (!value || typeof value !== "object") {
     return false;
   }
   if (!("version" in value) || value.version !== 1) {
     return false;
   }
-  if (!("plugins" in value) || !Array.isArray(value.plugins)) {
-    return false;
-  }
-  if (!("pending" in value) || value.pending === null) {
-    return true;
-  }
-  return isPendingOperation(value.pending);
+  return "plugins" in value && Array.isArray(value.plugins);
 }
 
 function isPendingOperation(value: unknown): value is PendingOperation {

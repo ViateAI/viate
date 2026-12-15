@@ -1,0 +1,9 @@
+{
+  "name": "@viate-test/hot-plugin",
+  "version": "3.0.0",
+  "type": "module",
+  "viate": {
+    "id": "hot-plugin",
+    "entry": "index.js"
+  }
+}

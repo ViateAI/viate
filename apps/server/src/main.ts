@@ -1,8 +1,8 @@
-import { loadActivePlugins, PluginManager } from "@viateai/plugin-manager";
+import { PluginManager } from "@viateai/plugin-manager";
 import { createApp, registerApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { loadPaymentRuntime } from "./payments.js";
-import { pluginLoggerFromFastify } from "./plugin-log.js";
+import { PluginRuntime } from "./plugin-runtime.js";
 import { AdminStore } from "./store.js";
 import { createModelPriceCatalog } from "./model-prices.js";
 
@@ -13,7 +13,8 @@ const app = createApp({ trustProxy: config.trustProxy });
 if (process.env.VIATE_ADMIN_PASSWORD || process.env.VIATE_ADMIN_EMAIL || process.env.VIATE_ADMIN_ACCOUNT_PASSWORD) {
   app.log.warn("legacy VIATE_ADMIN_* credentials are ignored; see administrator access in README.md");
 }
-const loaded = await loadActivePlugins(manager, { log: pluginLoggerFromFastify(app.log) });
+const plugins = new PluginRuntime({ manager, log: app.log });
+const loaded = await plugins.reload();
 const store = await AdminStore.open(config.dataDir);
 if (!store.hasActiveAdmin()) {
   app.log.info("no active account has an administrator grant; see administrator access in README.md");
@@ -27,8 +28,7 @@ const modelPrices = createModelPriceCatalog({
   },
 });
 await registerApp(app, {
-  providers: loaded.plugins.map((plugin) => plugin.provider),
-  pluginFailures: loaded.failures,
+  pluginRuntime: plugins,
   pluginManager: manager,
   store,
   adminUiDist: config.adminUiDist,
@@ -45,6 +45,8 @@ if (payments.setup.state === "invalid") {
   app.log.error({ problems: payments.setup.problems }, "epay configuration is incomplete");
 }
 await modelPrices.start();
+// CLI installs land on disk without the server knowing; watch and poll for them.
+plugins.start();
 
 let shuttingDown = false;
 
@@ -73,6 +75,12 @@ process.on("SIGTERM", () => {
 process.on("SIGINT", () => {
   void shutdown("SIGINT");
 });
+process.on("SIGHUP", () => {
+  app.log.info("reloading plugins on SIGHUP");
+  void plugins.reload().catch((error: unknown) => {
+    app.log.error({ err: error }, "plugin reload failed");
+  });
+});
 
 try {
   await app.listen({ host: config.host, port: config.port });
@@ -80,6 +88,7 @@ try {
     {
       plugins: loaded.plugins.map((plugin) => plugin.id),
       pluginFailures: loaded.failures.map((failure) => failure.name),
+      pluginGeneration: loaded.generation,
     },
     "viate server started",
   );

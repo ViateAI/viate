@@ -3,6 +3,8 @@ import type { ProviderHandler } from "@viateai/sdk";
 import type { PluginLoadFailure } from "@viateai/plugin-manager";
 import { registerAdminRoutes, type PluginOperator } from "./admin.js";
 import { registerChatRoute, type ChatRouteOptions, type ModelPriceLookup } from "./chat.js";
+import { createKeepaliveScheduler } from "./keepalive.js";
+import type { PluginRuntime } from "./plugin-runtime.js";
 import { registerAdminStatic } from "./static.js";
 import { registerOAuthRoutes } from "./oauth.js";
 import { registerPortalRoutes } from "./portal.js";
@@ -27,6 +29,7 @@ export type BuildAppOptions = {
   providers?: ProviderHandler[];
   pluginFailures?: PluginLoadFailure[];
   pluginManager?: PluginOperator;
+  pluginRuntime?: PluginRuntime;
   store?: AdminStore;
   adminUiDist?: string | null;
   modelPrices?: ModelPriceLookup;
@@ -82,7 +85,9 @@ export function createApp(options: Pick<BuildAppOptions, "logger" | "trustProxy"
 }
 
 export async function registerApp(app: App, options: Omit<BuildAppOptions, "logger"> = {}): Promise<App> {
-  for (const failure of options.pluginFailures ?? []) {
+  const runtime = options.pluginRuntime;
+  const pluginFailures = runtime?.failures ?? options.pluginFailures ?? [];
+  for (const failure of pluginFailures) {
     app.log.error({ plugin: failure.name, err: failure.error }, "plugin failed to load");
   }
 
@@ -106,10 +111,14 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
         payloadRetentionMs: options.requestLogPayloadRetentionMs,
       })
     : undefined;
-  const providers = new Map((options.providers ?? []).map((provider) => [provider.id, provider]));
+  // The runtime map mutates in place on every reload; everything below keeps
+  // the same reference so a hot swap needs no re-registration.
+  const providers =
+    runtime?.providers ?? new Map((options.providers ?? []).map((provider) => [provider.id, provider]));
   const subscriptions = store
     ? createSubscriptionScheduler({ store, providers, log: app.log })
     : undefined;
+  const keepalive = store ? createKeepaliveScheduler({ store, providers, log: app.log }) : undefined;
   if (requestLogs) {
     app.addHook("onClose", async () => {
       await requestLogs.close();
@@ -121,13 +130,32 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
     });
     subscriptions.start();
   }
+  if (keepalive) {
+    app.addHook("onClose", async () => {
+      keepalive.stop();
+    });
+    void keepalive.start().catch((error: unknown) => {
+      app.log.error({ err: error }, "keepalive startup failed");
+    });
+  }
+  if (runtime) {
+    runtime.subscribe(() => {
+      keepalive?.reconcile();
+      subscriptions?.reconcile();
+    });
+    app.addHook("onClose", async () => {
+      runtime.stop();
+    });
+  }
 
   const chat: ChatRouteOptions = {
     providers: options.providers ?? [],
+    pluginRuntime: runtime,
     authenticateClient: store ? (secret) => store.verifyApiKey(secret) : undefined,
     store,
     requestLogs,
     modelPrices: options.modelPrices,
+    onUpstreamAuthFailure: (connectionId) => keepalive?.nudge(connectionId, "request"),
     userMaxInflight: options.userMaxInflight,
     connectionMaxInflight: options.connectionMaxInflight,
   };
@@ -144,6 +172,7 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
         store,
         providers: options.providers ?? [],
         pluginFailures: options.pluginFailures ?? [],
+        pluginRuntime: runtime,
         requestLogs,
         subscriptions,
         modelPrices: options.modelPrices,

@@ -18,6 +18,7 @@ import { authError, headerValue, verifyWebWrite, type WebAuth } from "./web-auth
 import { registerOAuthClientRoutes } from "./oauth.js";
 import { readRequestPayload, type RequestLogRecorder } from "./request-logs.js";
 import type { ModelPriceLookup } from "./chat.js";
+import type { PluginRuntime } from "./plugin-runtime.js";
 import { formatUsd } from "./money.js";
 import { parseChannelRule } from "./channels.js";
 import type {
@@ -35,6 +36,8 @@ export type PluginOperator = {
   add(source: string): Promise<ListedPlugin[]>;
   update(name: string): Promise<ListedPlugin[]>;
   remove(name: string): Promise<ListedPlugin[]>;
+  /** Committed on-disk generation. Omitted by stubs that never touch disk. */
+  activeGeneration?(): Promise<string | null>;
 };
 
 export type AdminPluginView = {
@@ -76,8 +79,9 @@ export type AdminRouteOptions = {
   webAuth: WebAuth;
   pluginManager: PluginOperator;
   store: AdminStore;
-  providers: ProviderHandler[];
-  pluginFailures: PluginLoadFailure[];
+  providers?: ProviderHandler[];
+  pluginFailures?: PluginLoadFailure[];
+  pluginRuntime?: PluginRuntime;
   requestLogs?: RequestLogRecorder;
   subscriptions?: SubscriptionScheduler;
   modelPrices?: ModelPriceLookup;
@@ -88,15 +92,93 @@ const ADMIN_SUBJECT = Symbol("adminSubject");
 
 type PendingOAuth = {
   providerId: string;
+  /** Instance that started the flow; a reload retires the transaction. */
+  provider: ProviderHandler;
   state: string;
   initiator: WebSessionSubject;
   session?: unknown;
 };
 
 export async function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOptions): Promise<void> {
-  const providers = new Map(options.providers.map((provider) => [provider.id, provider]));
+  const runtime = options.pluginRuntime;
+  // Live registry on a hot-swap server; a private snapshot for stubs.
+  const providers =
+    runtime?.providers ?? new Map((options.providers ?? []).map((provider) => [provider.id, provider]));
   const pendingOAuth = new Map<string, PendingOAuth>();
   app.decorateRequest(ADMIN_SUBJECT, null);
+
+  async function pluginViews(): Promise<AdminPluginView[]> {
+    const listed = await options.pluginManager.list();
+    const committed =
+      typeof options.pluginManager.activeGeneration === "function"
+        ? await options.pluginManager.activeGeneration()
+        : (runtime?.generation ?? null);
+    return toPluginViews(
+      listed,
+      runtime?.failures ?? options.pluginFailures ?? [],
+      providers,
+      options.store,
+      runtime !== undefined && committed !== runtime.generation,
+    );
+  }
+
+  async function reloadPlugins(): Promise<string | null> {
+    try {
+      await runtime?.reload();
+      return null;
+    } catch (error) {
+      return redactInstallerOutput(error instanceof Error ? error.message : "plugin reload failed");
+    }
+  }
+
+  async function runPluginOp(
+    action: "add" | "update" | "remove",
+    input: { source?: string; name?: string },
+  ): Promise<PluginOperationResult> {
+    const source = input.source ? redactSource(input.source) : null;
+    const name = input.name ?? null;
+    try {
+      if (action === "add") {
+        await options.pluginManager.add(input.source ?? "");
+      } else if (action === "update") {
+        await options.pluginManager.update(input.name ?? "");
+      } else {
+        await options.pluginManager.remove(input.name ?? "");
+      }
+      // The disk commit is already durable; the reload only has to make it live.
+      const reloadError = await reloadPlugins();
+      const log = options.store.addOperationLog({
+        action,
+        name,
+        source,
+        status: "success",
+        message: reloadError ? `${action} applied; reload failed: ${reloadError}` : `${action} applied`,
+        restartRequired: reloadError !== null,
+      });
+      return { plugins: await pluginViews(), log };
+    } catch (error) {
+      const message = redactInstallerOutput(error instanceof Error ? error.message : "plugin operation failed");
+      const log = options.store.addOperationLog({
+        action,
+        name,
+        source,
+        status: "failure",
+        message,
+        restartRequired: false,
+      });
+      return { plugins: await pluginViews(), log };
+    }
+  }
+
+  if (runtime) {
+    runtime.subscribe(() => {
+      for (const [connectionId, pending] of pendingOAuth) {
+        if (providers.get(pending.providerId) !== pending.provider) {
+          pendingOAuth.delete(connectionId);
+        }
+      }
+    });
+  }
 
   function requireActiveOAuth(connectionId: string, pending: PendingOAuth) {
     if (pendingOAuth.get(connectionId) !== pending) throw inputError("no pending OAuth flow");
@@ -155,10 +237,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     request.setDecorator(ADMIN_SUBJECT, identity.session.subject);
   });
 
-  app.get("/api/admin/plugins", async () => {
-    const plugins = await options.pluginManager.list();
-    return { plugins: toPluginViews(plugins, options.pluginFailures, providers, options.store) };
-  });
+  app.get("/api/admin/plugins", async () => ({ plugins: await pluginViews() }));
 
   app.get("/api/admin/logs", async () => {
     return { logs: options.store.listOperationLogs() };
@@ -210,7 +289,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     if (!source) {
       return reply.code(400).send({ error: { message: "source is required", type: "viate_error" } });
     }
-    return runPluginOp(options, "add", { source });
+    return runPluginOp("add", { source });
   });
 
   app.post("/api/admin/plugins/update", async (request, reply) => {
@@ -219,7 +298,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     if (!name) {
       return reply.code(400).send({ error: { message: "name is required", type: "viate_error" } });
     }
-    return runPluginOp(options, "update", { name });
+    return runPluginOp("update", { name });
   });
 
   app.post("/api/admin/plugins/remove", async (request, reply) => {
@@ -228,7 +307,12 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     if (!name) {
       return reply.code(400).send({ error: { message: "name is required", type: "viate_error" } });
     }
-    return runPluginOp(options, "remove", { name });
+    return runPluginOp("remove", { name });
+  });
+
+  app.post("/api/admin/plugins/reload", async () => {
+    const error = await reloadPlugins();
+    return { plugins: await pluginViews(), error };
   });
 
   app.put("/api/admin/providers/:providerId/advertised-endpoints", async (request, reply) => {
@@ -243,8 +327,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     const body = asRecord(request.body);
     try {
       options.store.setAdvertisedEndpointTypes(id, body.advertisedEndpointTypes);
-      const plugins = await options.pluginManager.list();
-      return { plugins: toPluginViews(plugins, options.pluginFailures, providers, options.store) };
+      return { plugins: await pluginViews() };
     } catch (error) {
       return sendStoreError(reply, error);
     }
@@ -422,6 +505,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       }
       pendingOAuth.set(id, {
         providerId: stored.providerId,
+        provider,
         state,
         initiator,
         ...(started.session === undefined ? {} : { session: started.session }),
@@ -936,48 +1020,12 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
   registerOAuthClientRoutes(app, options.store);
 }
 
-async function runPluginOp(
-  options: AdminRouteOptions,
-  action: "add" | "update" | "remove",
-  input: { source?: string; name?: string },
-): Promise<PluginOperationResult> {
-  const source = input.source ? redactSource(input.source) : null;
-  const name = input.name ?? null;
-  try {
-    const listed =
-      action === "add"
-        ? await options.pluginManager.add(input.source ?? "")
-        : action === "update"
-          ? await options.pluginManager.update(input.name ?? "")
-          : await options.pluginManager.remove(input.name ?? "");
-    const log = options.store.addOperationLog({
-      action,
-      name,
-      source,
-      status: "success",
-      message: `${action} staged; restart required`,
-      restartRequired: true,
-    });
-    return { plugins: toPluginViews(listed, options.pluginFailures, new Map(options.providers.map((provider) => [provider.id, provider])), options.store), log };
-  } catch (error) {
-    const message = redactInstallerOutput(error instanceof Error ? error.message : "plugin operation failed");
-    const log = options.store.addOperationLog({
-      action,
-      name,
-      source,
-      status: "failure",
-      message,
-      restartRequired: false,
-    });
-    return { plugins: toPluginViews(await options.pluginManager.list(), options.pluginFailures, new Map(options.providers.map((provider) => [provider.id, provider])), options.store), log };
-  }
-}
-
 function toPluginViews(
   plugins: ListedPlugin[],
   failures: PluginLoadFailure[],
   providers: Map<string, ProviderHandler>,
   store: AdminStore,
+  notApplied: boolean,
 ): AdminPluginView[] {
   const errors = new Map(failures.map((failure) => [failure.name, failure.error]));
   return plugins.map((plugin) => {
@@ -1001,8 +1049,8 @@ function toPluginViews(
       version: plugin.version,
       source: redactSource(plugin.source),
       id: plugin.id,
-      status: plugin.status,
-      restartRequired: plugin.status === "pending",
+      status: notApplied ? "pending" : "active",
+      restartRequired: notApplied,
       error: errors.get(plugin.name) ?? null,
       capabilities,
       authMethods: authMethodsFor(provider),

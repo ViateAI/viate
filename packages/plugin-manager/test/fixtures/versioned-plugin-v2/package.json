@@ -1,0 +1,9 @@
+{
+  "name": "@viate-test/versioned-plugin",
+  "version": "2.0.0",
+  "type": "module",
+  "viate": {
+    "id": "fixture-versioned",
+    "entry": "index.js"
+  }
+}

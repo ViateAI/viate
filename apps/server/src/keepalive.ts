@@ -14,6 +14,8 @@ export type KeepaliveReason = "timer" | "request";
 export type KeepaliveScheduler = {
   start(): Promise<void>;
   nudge(connectionId: string, reason?: KeepaliveReason): void;
+  /** Drops scheduling for removed providers and resumes it for new ones. */
+  reconcile(): void;
   stop(): void;
 };
 
@@ -190,6 +192,20 @@ export function createKeepaliveScheduler(options: {
       await Promise.all(
         store.listResolvedConnections().map((connection) => run(connection, "timer")),
       );
+    },
+    reconcile() {
+      for (const connectionId of new Set([...timers.keys(), ...pending.keys(), ...backoffMs.keys()])) {
+        const stored = store.getConnection(connectionId);
+        if (stored?.hasCredentials && providers.get(stored.providerId)?.keepalive) {
+          continue;
+        }
+        clearTimer(connectionId);
+        pending.delete(connectionId);
+        backoffMs.delete(connectionId);
+      }
+      if (!stopped) {
+        sweep();
+      }
     },
     nudge,
     stop() {

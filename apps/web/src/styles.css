@@ -889,6 +889,14 @@ textarea {
   border: 1px solid var(--border);
 }
 
+.banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .banner.error, .status.error, .badge.error {
   background: color-mix(in srgb, var(--destructive) 6%, var(--background));
   color: var(--destructive);

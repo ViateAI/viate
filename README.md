@@ -268,7 +268,11 @@ Install rejects a package with no `viate.entry`. The entry must export `definePl
 
 Providers can declare non-secret `connectionSettings` (`boolean` or `select`). Configure and save them separately for each connection in the admin console. The next request passes the selected connection's saved values as `ProviderConnection.settings`, including when routing retries another connection. Restoring defaults clears the stored values; unconfigured connections pass `{}` and the plugin applies its own defaults.
 
-`add`, `update`, and `remove` stage a pending workspace. The server applies it on the next start. Until then the previous active set stays loaded.
+`add`, `update`, and `remove` commit a new immutable plugin generation and the running server switches to it in-process. No restart is needed and Web sessions stay valid. Requests already in flight finish on the previous generation; new requests immediately see the new one. A failed install leaves the committed generation and its traffic untouched, and a plugin that throws while loading is reported as an error without affecting the others.
+
+The admin console applies a change before it answers. A CLI change on the same data directory is detected by the running server (file watch plus a 2s poll), and `kill -HUP <pid>` forces an immediate reload. `POST /api/admin/plugins/reload` does the same from the console; the plugin page shows an "Apply now" banner only when disk and memory differ.
+
+Loading from a fresh directory per commit is deliberate: Node caches ES modules by resolved URL, so reusing one path would keep serving the previous entry and its relative submodules. The old generation's module cache is released on the next process restart, not on reload.
 
 ## CLI
 
@@ -286,13 +290,15 @@ pnpm viate --data-dir <path> plugin list
 
 A bare `--` before `plugin` is ignored. In the image, `viate` is on `PATH`: `viate plugin list`.
 
+CLI changes apply to a running server without a restart. Use `SIGHUP` only when you want the reload to happen at a specific moment.
+
 ## Data
 
 Default data directory is `~/.viate`. Docker uses `/data`.
 
 - SQLite: `$VIATE_DATA_DIR/viate.sqlite`
 - Connection secrets: AES-256-GCM, key file `$VIATE_DATA_DIR/credential.key`, mode `0600`
-- Plugin install state: `$VIATE_DATA_DIR/plugins/` (`active/`, `pending/`, `state.json`, lock)
+- Plugin install state: `$VIATE_DATA_DIR/plugins/` (`generations/`, `state.json`, lock)
 - Request metadata: `request_logs` in SQLite, kept for `VIATE_REQUEST_LOG_RETENTION_DAYS` (default 7). `GET /api/service/usage` reads those rows, so a range outside the metadata retention window is empty.
 - Prompt and response bodies: written to UTC-dated JSONL files under `$VIATE_DATA_DIR/request-logs/` only when `VIATE_LOG_PAYLOADS` is on (default off). Cleanup runs at startup and hourly, deleting whole files dated before the UTC cutoff day computed from `VIATE_REQUEST_LOG_PAYLOAD_RETENTION_DAYS`. If unset or blank, this setting follows the metadata retention. If a body expires first, its request entry is still available without the body. If the entry expires first, the body is no longer accessible through the request log API even if its file remains on disk.
 - OAuth clients, authorization codes, and tokens are in the same SQLite database. Only hashes are stored. Expired codes and tokens are deleted by the same cleanup pass as request logs.

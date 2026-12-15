@@ -57,6 +57,8 @@ type NormalizedSubscription =
 export type SubscriptionScheduler = {
   start(): void;
   refresh(connectionId: string): Promise<SubscriptionView>;
+  /** Drops scheduling for removed providers and resumes it for new ones. */
+  reconcile(): void;
   stop(): void;
 };
 
@@ -347,6 +349,40 @@ export function createSubscriptionScheduler(options: {
     });
   });
 
+  // Arms due work for every refreshable connection. Landing data stays until
+  // due, so a reload re-arm never reads a provider twice.
+  const resume = (spacing: number): void => {
+    let offset = 0;
+    for (const connection of store.listConnections()) {
+      if (!connection.active || !connection.hasCredentials || !providers.get(connection.providerId)?.subscription) {
+        continue;
+      }
+      if (connection.subscriptionStatus === "needs_reauth") {
+        continue;
+      }
+      if (inflight.has(connection.id) || timers.has(connection.id)) {
+        continue;
+      }
+      if (connection.subscriptionStatus === "ok" && connection.subscriptionDueAt) {
+        const due = Date.parse(connection.subscriptionDueAt);
+        if (!Number.isNaN(due) && due > Date.now()) {
+          schedule(connection.id, due - Date.now());
+          continue;
+        }
+      }
+      const delay = offset;
+      offset += spacing;
+      const timer = setTimeout(() => {
+        const current = store.getConnection(connection.id);
+        if (current) {
+          consider(current, false);
+        }
+      }, delay);
+      timer.unref();
+      stagger.push(timer);
+    }
+  };
+
   return {
     start() {
       watchdog = setInterval(() => {
@@ -355,32 +391,21 @@ export function createSubscriptionScheduler(options: {
         }
       }, SUBSCRIPTION_WATCHDOG_MS);
       watchdog.unref();
-      let offset = 0;
-      for (const connection of store.listConnections()) {
-        if (!connection.active || !connection.hasCredentials || !providers.get(connection.providerId)?.subscription) {
+      resume(spacingMs);
+    },
+    reconcile() {
+      for (const connectionId of new Set([...timers.keys(), ...backoffDelay.keys(), ...backoffUntil.keys()])) {
+        const stored = store.getConnection(connectionId);
+        if (stored?.active && stored.hasCredentials && providers.get(stored.providerId)?.subscription) {
           continue;
         }
-        if (connection.subscriptionStatus === "needs_reauth") {
-          continue;
-        }
-        if (connection.subscriptionStatus === "ok" && connection.subscriptionDueAt) {
-          const due = Date.parse(connection.subscriptionDueAt);
-          if (!Number.isNaN(due) && due > Date.now()) {
-            // Landed data stays until due. Restart must not read the provider again.
-            schedule(connection.id, due - Date.now());
-            continue;
-          }
-        }
-        const delay = offset;
-        offset += spacingMs;
-        const timer = setTimeout(() => {
-          const current = store.getConnection(connection.id);
-          if (current) {
-            consider(current, false);
-          }
-        }, delay);
-        timer.unref();
-        stagger.push(timer);
+        clearTimer(connectionId);
+        backoffDelay.delete(connectionId);
+        backoffUntil.delete(connectionId);
+        pending.delete(connectionId);
+      }
+      if (!stopped) {
+        resume(0);
       }
     },
     refresh,

@@ -402,6 +402,26 @@ function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
 
   const pending = useMemo(() => plugins?.some((plugin) => plugin.restartRequired) ?? false, [plugins]);
 
+  async function applyNow() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ plugins: AdminPlugin[]; error: string | null }>("/api/admin/plugins/reload", {
+        method: "POST",
+      });
+      setPlugins(result.plugins);
+      if (result.error) {
+        setError(result.error);
+      } else {
+        onNotice(m.plugins_applied());
+      }
+    } catch (err) {
+      setError(isApiError(err) ? err.message : m.error_load_plugins());
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="stack">
       <div className="row-actions">
@@ -410,7 +430,12 @@ function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
           setEditor({});
         }}>{m.action_install()}</button>
       </div>
-      {pending ? <p className="banner warn">{m.plugins_pending()}</p> : null}
+      {pending ? (
+        <div className="banner warn banner-actions">
+          <span>{m.plugins_pending()}</span>
+          <button type="button" disabled={busy} onClick={() => void applyNow()}>{m.action_apply_now()}</button>
+        </div>
+      ) : null}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       {plugins === null && !error ? <p className="empty">{m.plugins_loading()}</p> : null}
       {plugins && plugins.length === 0 ? (
@@ -427,7 +452,6 @@ function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
               <StatusBadge tone={plugin.error ? "error" : plugin.status === "active" ? "ok" : "warn"}>
                 {plugin.status === "active" ? m.status_active() : m.status_pending()}
               </StatusBadge>
-              {plugin.restartRequired ? <StatusBadge tone="warn">{m.status_restart()}</StatusBadge> : null}
             </div>
             <dl className="meta-list">
               <div><dt>{m.label_version()}</dt><dd>{plugin.version}</dd></div>
@@ -2138,7 +2162,7 @@ function LogsPage() {
                 <div className="resource-title-row">
                   <h2>{logActionLabel(log.action)}</h2>
                   <StatusBadge tone={log.status === "success" ? "ok" : "error"}>{log.status === "success" ? m.status_success() : m.status_failure()}</StatusBadge>
-                  {log.restartRequired ? <StatusBadge tone="warn">{m.status_restart()}</StatusBadge> : null}
+                  {log.restartRequired ? <StatusBadge tone="warn">{m.status_not_applied()}</StatusBadge> : null}
                 </div>
                 <dl className="meta-list">
                   {log.name ? <div><dt>{m.logs_plugin()}</dt><dd>{log.name}</dd></div> : null}

@@ -26,7 +26,7 @@ import {
   type RequestLogOutcome,
   type RequestLogRecorder,
 } from "./request-logs.js";
-import { createKeepaliveScheduler } from "./keepalive.js";
+import type { PluginRuntime } from "./plugin-runtime.js";
 import {
   usageBaseNano,
   type AdminStore,
@@ -49,6 +49,8 @@ export type ModelPriceLookup = {
 
 export type ChatRouteOptions = {
   providers: ProviderHandler[];
+  /** Live registry; it is swapped in place on every plugin reload. */
+  pluginRuntime?: PluginRuntime;
   authenticateClient?: ClientAuthenticator;
   store?: AdminStore;
   requestLogs?: RequestLogRecorder;
@@ -87,7 +89,9 @@ type AuthenticatedRequest = FastifyRequest & {
 };
 
 export async function registerChatRoute(app: FastifyInstance, options: ChatRouteOptions): Promise<ResolvedChatDispatch> {
-  const providers = new Map(options.providers.map((provider) => [provider.id, provider]));
+  const providers =
+    options.pluginRuntime?.providers ??
+    new Map(options.providers.map((provider) => [provider.id, provider]));
 
   app.addHook("onRequest", async (request, reply) => {
     const path = request.url.split("?")[0] ?? request.url;
@@ -147,20 +151,6 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
   );
   app.get("/v1/user/balance", (request, reply) => userBalance(request, reply, options));
 
-  if (options.store) {
-    const scheduler = createKeepaliveScheduler({
-      store: options.store,
-      providers,
-      log: app.log,
-    });
-    options.onUpstreamAuthFailure = (connectionId) => scheduler.nudge(connectionId, "request");
-    app.addHook("onClose", async () => {
-      scheduler.stop();
-    });
-    void scheduler.start().catch((error: unknown) => {
-      app.log.error({ err: error }, "keepalive startup failed");
-    });
-  }
   return (request, reply, capability, apiKey) => {
     bindResolvedApiKey(request, reply, apiKey);
     return dispatch(request, reply, capability, options, providers);

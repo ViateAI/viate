@@ -180,10 +180,11 @@ describe("admin API", () => {
       plugins: Array<{ name: string; status: string; restartRequired: boolean; source: string }>;
     };
     assert.equal(installedBody.log.status, "success");
-    assert.equal(installedBody.log.restartRequired, true);
-    assert.match(installedBody.log.message, /restart required/);
-    assert.equal(installedBody.plugins.at(-1)?.status, "pending");
-    assert.equal(installedBody.plugins.at(-1)?.restartRequired, true);
+    assert.equal(installedBody.log.restartRequired, false);
+    assert.match(installedBody.log.message, /applied/);
+    assert.doesNotMatch(installedBody.log.message, /restart/);
+    assert.equal(installedBody.plugins.at(-1)?.status, "active");
+    assert.equal(installedBody.plugins.at(-1)?.restartRequired, false);
 
     const logs = await authed(app, session, { method: "GET", url: "/api/admin/logs" });
     const logList = logs.json().logs as Array<{ status: string; message: string; source: string | null }>;
@@ -1955,7 +1956,7 @@ class FakePlugins implements PluginOperator {
         version: "1.2.3",
         source: redactSource(source),
         id: "official",
-        status: "pending",
+        status: "active",
       },
     ];
     return this.list();
@@ -1966,7 +1967,7 @@ class FakePlugins implements PluginOperator {
       throw new Error('name must not start with "-"');
     }
     this.plugins = this.plugins.map((plugin) =>
-      plugin.name === name ? { ...plugin, status: "pending" } : plugin,
+      plugin.name === name ? { ...plugin, status: "active" } : plugin,
     );
     return this.list();
   }
