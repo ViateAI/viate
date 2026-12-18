@@ -1,7 +1,7 @@
 export type PluginId = string;
 
-export type { Model, ModelList } from "./models.js";
-export { modelList, toModelList } from "./models.js";
+export type { Model, ModelInputModality, ModelList } from "./models.js";
+export { MODEL_INPUT_MODALITIES, modelList, normalizeInputModalities, toModelList } from "./models.js";
 export type { RequestUsage, UsageParser } from "./usage.js";
 export { parseAnthropicUsage, parseOpenAIChatUsage, parseOpenAIResponsesUsage } from "./usage.js";
 import type { ModelList } from "./models.js";

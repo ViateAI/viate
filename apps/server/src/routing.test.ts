@@ -19,6 +19,7 @@ function member(connectionId: string, providerId = "openai-compatible"): Publish
     modelId: "gpt-4o",
     name: "gpt-4o",
     contextLength: null,
+    inputModalities: null,
     displayLabel: connectionId,
     keepaliveStatus: "ok",
     createdAt: "2026-01-01T00:00:00.000Z",

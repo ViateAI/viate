@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { MODEL_INPUT_MODALITIES, normalizeInputModalities, type ModelInputModality } from "@viateai/sdk";
 import {
   filterPublicEndpointTypes,
   parseAdvertisedEndpointTypes,
@@ -79,6 +80,7 @@ export type StoredModel = {
   custom: boolean;
   contextLength?: number;
   endpointTypes?: ProxyEndpointType[] | null;
+  inputModalities?: ModelInputModality[];
 };
 
 export type ConnectionModelCatalog = {
@@ -383,6 +385,7 @@ export type PublishedMember = {
   modelId: string;
   name: string;
   contextLength: number | null;
+  inputModalities: ModelInputModality[] | null;
   displayLabel: string;
   keepaliveStatus: KeepaliveStatus;
   createdAt: string;
@@ -404,6 +407,7 @@ export type PublicModel = {
   name?: string;
   supported_endpoint_types: ProxyEndpointType[];
   context_length?: number;
+  input_modalities: ModelInputModality[];
   children?: PublicModelChild[];
 };
 
@@ -424,6 +428,8 @@ export type AdminPublishedModel = {
   publicId: string;
   ownedBy: string;
   providers: AdminPublishedProvider[];
+  inputModalities: ModelInputModality[];
+  inputModalitiesOverridden: boolean;
 };
 
 export type ModelAlias = {
@@ -649,6 +655,7 @@ export class AdminStore {
         context_length INTEGER,
         custom INTEGER NOT NULL DEFAULT 0,
         endpoint_types TEXT,
+        input_modalities TEXT,
         PRIMARY KEY (connection_id, model_id),
         FOREIGN KEY (connection_id) REFERENCES connections(id) ON DELETE CASCADE
       );
@@ -657,6 +664,11 @@ export class AdminStore {
         provider_id TEXT NOT NULL,
         rank INTEGER NOT NULL,
         PRIMARY KEY (model_id, provider_id)
+      );
+      CREATE TABLE IF NOT EXISTS model_input_modalities (
+        model_id TEXT PRIMARY KEY,
+        input_modalities TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS routing_lkgp (
         model_key TEXT PRIMARY KEY,
@@ -1004,7 +1016,7 @@ export class AdminStore {
     this.requireRow(id);
     const rows = this.db
       .prepare(
-        `SELECT model_id, name, enabled, synced_at, context_length, custom, endpoint_types
+        `SELECT model_id, name, enabled, synced_at, context_length, custom, endpoint_types, input_modalities
          FROM connection_models
          WHERE connection_id = ?
          ORDER BY model_id`,
@@ -1025,25 +1037,29 @@ export class AdminStore {
     return {
       connectionId: id,
       syncedAt,
-      models: rows.map((row) => ({
-        id: row.model_id,
-        name: row.name,
-        enabled: row.enabled === 1,
-        custom: row.custom === 1,
-        ...(typeof row.context_length === "number" ? { contextLength: row.context_length } : {}),
-        ...(row.custom === 1 ? { endpointTypes: readStoredEndpointTypes(row.endpoint_types) } : {}),
-      })),
+      models: rows.map((row) => {
+        const inputModalities = readStoredInputModalities(row.input_modalities);
+        return {
+          id: row.model_id,
+          name: row.name,
+          enabled: row.enabled === 1,
+          custom: row.custom === 1,
+          ...(typeof row.context_length === "number" ? { contextLength: row.context_length } : {}),
+          ...(row.custom === 1 ? { endpointTypes: readStoredEndpointTypes(row.endpoint_types) } : {}),
+          ...(inputModalities ? { inputModalities } : {}),
+        };
+      }),
     };
   }
 
   replaceConnectionModels(
     id: string,
-    models: Array<{ id: string; name?: string; context_length?: number }>,
+    models: Array<{ id: string; name?: string; context_length?: number; input_modalities?: readonly string[] }>,
   ): ConnectionModelCatalog {
     this.requireRow(id);
     const previousRows = this.db
       .prepare(
-        `SELECT model_id, name, enabled, synced_at, context_length, custom, endpoint_types
+        `SELECT model_id, name, enabled, synced_at, context_length, custom, endpoint_types, input_modalities
          FROM connection_models
          WHERE connection_id = ?`,
       )
@@ -1058,6 +1074,7 @@ export class AdminStore {
       syncedAt: string;
       contextLength?: number;
       endpointTypes: ProxyEndpointType[] | null;
+      inputModalities: ModelInputModality[] | null;
     }> = [];
     const syncedAt = new Date().toISOString();
     for (const model of models) {
@@ -1071,6 +1088,7 @@ export class AdminStore {
         typeof model.context_length === "number" && Number.isFinite(model.context_length) && model.context_length > 0
           ? Math.trunc(model.context_length)
           : undefined;
+      const inputModalities = normalizeInputModalities(model.input_modalities);
       next.push({
         id: modelId,
         name: model.name?.trim() || modelId,
@@ -1078,6 +1096,7 @@ export class AdminStore {
         custom: false,
         syncedAt,
         endpointTypes: null,
+        inputModalities: inputModalities.length > 0 ? inputModalities : null,
         ...(context ? { contextLength: context } : {}),
       });
     }
@@ -1092,6 +1111,7 @@ export class AdminStore {
         custom: true,
         syncedAt: row.synced_at,
         endpointTypes: readStoredEndpointTypes(row.endpoint_types),
+        inputModalities: readStoredInputModalities(row.input_modalities),
         ...(typeof row.context_length === "number" ? { contextLength: row.context_length } : {}),
       });
     }
@@ -1099,8 +1119,8 @@ export class AdminStore {
     try {
       this.db.prepare("DELETE FROM connection_models WHERE connection_id = ?").run(id);
       const insert = this.db.prepare(
-        `INSERT INTO connection_models (connection_id, model_id, name, enabled, synced_at, context_length, custom, endpoint_types)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connection_models (connection_id, model_id, name, enabled, synced_at, context_length, custom, endpoint_types, input_modalities)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const model of next) {
         insert.run(
@@ -1112,6 +1132,7 @@ export class AdminStore {
           model.contextLength ?? null,
           model.custom ? 1 : 0,
           model.endpointTypes ? JSON.stringify(model.endpointTypes) : null,
+          model.inputModalities ? JSON.stringify(model.inputModalities) : null,
         );
       }
       this.db.exec("COMMIT");
@@ -1122,7 +1143,10 @@ export class AdminStore {
     return this.getConnectionModels(id);
   }
 
-  addConnectionModel(id: string, input: { id: string; name?: string; endpointTypes?: unknown }): ConnectionModelCatalog {
+  addConnectionModel(
+    id: string,
+    input: { id: string; name?: string; endpointTypes?: unknown; inputModalities?: unknown },
+  ): ConnectionModelCatalog {
     this.requireRow(id);
     const modelId = input.id.trim();
     if (!modelId) {
@@ -1130,13 +1154,22 @@ export class AdminStore {
     }
     const name = input.name?.trim() || modelId;
     const endpointTypes = parseRequiredEndpointTypes(input.endpointTypes);
+    const inputModalities =
+      input.inputModalities === undefined ? null : parseRequiredInputModalities(input.inputModalities);
     try {
       this.db
         .prepare(
-          `INSERT INTO connection_models (connection_id, model_id, name, enabled, synced_at, context_length, custom, endpoint_types)
-           VALUES (?, ?, ?, 1, ?, NULL, 1, ?)`,
+          `INSERT INTO connection_models (connection_id, model_id, name, enabled, synced_at, context_length, custom, endpoint_types, input_modalities)
+           VALUES (?, ?, ?, 1, ?, NULL, 1, ?, ?)`,
         )
-        .run(id, modelId, name, new Date().toISOString(), JSON.stringify(endpointTypes));
+        .run(
+          id,
+          modelId,
+          name,
+          new Date().toISOString(),
+          JSON.stringify(endpointTypes),
+          inputModalities ? JSON.stringify(inputModalities) : null,
+        );
     } catch (error) {
       if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
         throw Object.assign(new Error("model already exists"), { statusCode: 409 });
@@ -1245,7 +1278,8 @@ export class AdminStore {
     const rows = this.db
       .prepare(
         `SELECT c.id AS connection_id, c.provider_id, c.display_label, c.keepalive_status,
-                c.credentials_enc, c.settings, c.created_at, cm.model_id, cm.name, cm.context_length, cm.custom, cm.endpoint_types
+                c.credentials_enc, c.settings, c.created_at, cm.model_id, cm.name, cm.context_length, cm.custom,
+                cm.endpoint_types, cm.input_modalities
          FROM connection_models cm
          INNER JOIN connections c ON c.id = cm.connection_id
          WHERE ${clauses.join(" AND ")}
@@ -1264,6 +1298,7 @@ export class AdminStore {
       context_length: number | null;
       custom: number;
       endpoint_types: string | null;
+      input_modalities: string | null;
     }>;
     return rows.map((row) => {
       const custom = row.custom === 1;
@@ -1273,6 +1308,7 @@ export class AdminStore {
         modelId: row.model_id,
         name: row.name,
         contextLength: typeof row.context_length === "number" ? row.context_length : null,
+        inputModalities: readStoredInputModalities(row.input_modalities),
         displayLabel: row.display_label?.trim() || row.connection_id,
         keepaliveStatus: (row.keepalive_status as KeepaliveStatus) || "idle",
         createdAt: row.created_at,
@@ -1524,6 +1560,13 @@ export class AdminStore {
 
   listAdminPublishedModels(): AdminPublishedModel[] {
     const grouped = this.groupPublishedMembers(this.listPublishedMembers());
+    const overrides = new Map(
+      (
+        this.db
+          .prepare("SELECT model_id, input_modalities FROM model_input_modalities")
+          .all() as Array<{ model_id: string; input_modalities: string }>
+      ).map((row) => [row.model_id, readStoredInputModalities(row.input_modalities)]),
+    );
     const inventory = this.db
       .prepare(
         `SELECT c.id, c.provider_id, c.display_label, c.keepalive_status, c.created_at,
@@ -1560,10 +1603,13 @@ export class AdminStore {
           })),
       }));
       const uniqueProviders = new Set(members.map((member) => member.providerId));
+      const overridden = overrides.get(modelId) ?? null;
       models.push({
         publicId: modelId,
         ownedBy: uniqueProviders.size === 1 ? [...uniqueProviders][0]! : "viate",
         providers,
+        inputModalities: overridden ?? aggregateInputModalities(members),
+        inputModalitiesOverridden: overridden !== null,
       });
     }
     return models;
@@ -1594,6 +1640,29 @@ export class AdminStore {
       this.db.exec("ROLLBACK");
       throw error;
     }
+    return this.listAdminPublishedModels();
+  }
+
+  setModelInputModalities(modelId: string, inputModalities: unknown): AdminPublishedModel[] {
+    const members = this.listPublishedMembers({ modelId });
+    if (members.length === 0) {
+      throw Object.assign(new Error("model is not published"), { statusCode: 404 });
+    }
+    const parsed = parseRequiredInputModalities(inputModalities);
+    this.db
+      .prepare(
+        `INSERT INTO model_input_modalities (model_id, input_modalities, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(model_id) DO UPDATE SET
+           input_modalities = excluded.input_modalities,
+           updated_at = excluded.updated_at`,
+      )
+      .run(modelId, JSON.stringify(parsed), new Date().toISOString());
+    return this.listAdminPublishedModels();
+  }
+
+  clearModelInputModalities(modelId: string): AdminPublishedModel[] {
+    this.db.prepare("DELETE FROM model_input_modalities WHERE model_id = ?").run(modelId);
     return this.listAdminPublishedModels();
   }
 
@@ -1755,12 +1824,14 @@ export class AdminStore {
         contextLength = member.contextLength;
       }
     }
+    const inputModalities = this.modelInputModalitiesFor(targetMembers[0]!.modelId, targetMembers);
     return {
       id: alias,
       object: "model",
       owned_by: providerIds.length === 1 ? providerIds[0]! : "viate",
       supported_endpoint_types: this.endpointTypesForMembers(targetMembers),
       ...(contextLength ? { context_length: contextLength } : {}),
+      input_modalities: inputModalities,
     };
   }
 
@@ -1778,6 +1849,7 @@ export class AdminStore {
       supported_endpoint_types: this.endpointTypesForMembers(members),
       ...(name ? { name } : {}),
       ...(contextLength ? { context_length: contextLength } : {}),
+      input_modalities: this.modelInputModalitiesFor(modelId, members),
     };
     if (providerIds.length <= 1) {
       return {
@@ -1823,6 +1895,14 @@ export class AdminStore {
       storedSet[providerId] = true;
     }
     return [...stored, ...firstSeen.filter((providerId) => !storedSet[providerId])];
+  }
+
+  private modelInputModalitiesFor(modelId: string, members: PublishedMember[]): ModelInputModality[] {
+    const row = this.db
+      .prepare("SELECT input_modalities FROM model_input_modalities WHERE model_id = ?")
+      .get(modelId) as { input_modalities: string } | undefined;
+    const override = row ? readStoredInputModalities(row.input_modalities) : null;
+    return override ?? aggregateInputModalities(members);
   }
 
   private requireModelAlias(alias: string): ModelAlias {
@@ -3862,6 +3942,7 @@ type ConnectionModelRow = {
   context_length: number | null;
   custom: number;
   endpoint_types: string | null;
+  input_modalities: string | null;
 };
 
 function readStoredEndpointTypes(raw: string | null): ProxyEndpointType[] | null {
@@ -3874,6 +3955,47 @@ function readStoredEndpointTypes(raw: string | null): ProxyEndpointType[] | null
   } catch {
     return null;
   }
+}
+
+function readStoredInputModalities(raw: string | null): ModelInputModality[] | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = normalizeInputModalities(JSON.parse(raw) as unknown);
+    return parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseRequiredInputModalities(values: unknown): ModelInputModality[] {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw Object.assign(new Error("inputModalities is required"), { statusCode: 400 });
+  }
+  for (const value of values) {
+    const trimmed = typeof value === "string" ? value.trim() : null;
+    if (trimmed === null || !(MODEL_INPUT_MODALITIES as readonly string[]).includes(trimmed)) {
+      throw Object.assign(
+        new Error(typeof value === "string" ? `unsupported input modality: ${value}` : "inputModalities must be strings"),
+        { statusCode: 400 },
+      );
+    }
+  }
+  return normalizeInputModalities(values);
+}
+
+function aggregateInputModalities(members: PublishedMember[]): ModelInputModality[] {
+  const declared = members
+    .map((member) => member.inputModalities)
+    .filter((modalities): modalities is ModelInputModality[] => modalities !== null && modalities.length > 0);
+  if (declared.length === 0) {
+    return ["text"];
+  }
+  const shared = declared
+    .slice(1)
+    .reduce((current, next) => current.filter((modality) => next.includes(modality)), declared[0]!);
+  return shared.length > 0 ? shared : ["text"];
 }
 
 function isPermutation(actual: string[], expected: string[]): boolean {
@@ -3931,6 +4053,9 @@ function migrateConnectionModels(db: DatabaseSync): void {
   }
   if (!names.has("endpoint_types")) {
     db.exec("ALTER TABLE connection_models ADD COLUMN endpoint_types TEXT");
+  }
+  if (!names.has("input_modalities")) {
+    db.exec("ALTER TABLE connection_models ADD COLUMN input_modalities TEXT");
   }
 }
 

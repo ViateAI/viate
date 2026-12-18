@@ -839,6 +839,13 @@ textarea {
   gap: 4px 8px;
 }
 
+.model-input-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
 .model-line:hover {
   background: var(--muted);
 }
@@ -907,6 +914,17 @@ textarea {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
+}
+
+.published-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.published-input-row .row-actions {
+  margin-left: auto;
 }
 
 .published-providers {
@@ -1619,6 +1637,7 @@ body:has(.edit-dialog[open]) { overflow: hidden; }
   }
 
   .model-actions button,
+  .published-input-row .row-actions button,
   .endpoint-choice {
     min-height: 44px;
   }

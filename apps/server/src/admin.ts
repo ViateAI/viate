@@ -653,6 +653,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
           id: model.id,
           name: model.name,
           context_length: model.context_length,
+          input_modalities: model.input_modalities,
         })),
       );
     } catch (error) {
@@ -703,6 +704,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
         id: body.id,
         ...(typeof body.name === "string" ? { name: body.name } : {}),
         endpointTypes: body.endpointTypes,
+        inputModalities: body.inputModalities,
       });
     } catch (error) {
       return sendStoreError(reply, error);
@@ -747,6 +749,29 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
           decodeURIComponent(modelId),
           providerIds,
         ),
+      };
+    } catch (error) {
+      return sendStoreError(reply, error);
+    }
+  });
+
+  app.put("/api/admin/published-models/:modelId/input-modalities", async (request, reply) => {
+    const { modelId } = request.params as { modelId: string };
+    const body = asRecord(request.body);
+    try {
+      return {
+        models: options.store.setModelInputModalities(decodeURIComponent(modelId), body.inputModalities),
+      };
+    } catch (error) {
+      return sendStoreError(reply, error);
+    }
+  });
+
+  app.delete("/api/admin/published-models/:modelId/input-modalities", async (request, reply) => {
+    const { modelId } = request.params as { modelId: string };
+    try {
+      return {
+        models: options.store.clearModelInputModalities(decodeURIComponent(modelId)),
       };
     } catch (error) {
       return sendStoreError(reply, error);

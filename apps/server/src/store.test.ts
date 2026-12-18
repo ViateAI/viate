@@ -270,6 +270,7 @@ describe("AdminStore connection models", () => {
           object: "model",
           owned_by: "openai-compatible",
           supported_endpoint_types: ["openai", "openai-response"],
+          input_modalities: ["text"],
         },
       ],
     });
@@ -296,6 +297,7 @@ describe("AdminStore connection models", () => {
         object: "model",
         owned_by: "openai-compatible",
         supported_endpoint_types: ["openai", "openai-response"],
+        input_modalities: ["text"],
       },
     ]);
     store.setActive(other.id, true);
@@ -305,6 +307,7 @@ describe("AdminStore connection models", () => {
         object: "model",
         owned_by: "viate",
         supported_endpoint_types: ["openai", "openai-response"],
+        input_modalities: ["text"],
         children: [
           { id: "openai-compatible/gpt-4o", owned_by: "openai-compatible" },
           { id: "anthropic/gpt-4o", owned_by: "anthropic" },
@@ -465,6 +468,7 @@ describe("AdminStore public catalog proxy fields", () => {
         name: "GPT-4o",
         supported_endpoint_types: ["openai", "openai-response"],
         context_length: 200000,
+        input_modalities: ["text"],
         children: [
           { id: "openai-compatible/gpt-4o", owned_by: "openai-compatible" },
           { id: "anthropic/gpt-4o", owned_by: "anthropic" },
@@ -486,6 +490,7 @@ describe("AdminStore public catalog proxy fields", () => {
       object: "model",
       owned_by: "codex",
       supported_endpoint_types: ["openai-response"],
+      input_modalities: ["text"],
     });
     assert.deepEqual(store.setAdvertisedEndpointTypes("codex", ["openai", "openai-audio"]), [
       "openai",

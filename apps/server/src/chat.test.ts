@@ -471,6 +471,7 @@ describe("core capability dispatcher", () => {
             object: "model",
             owned_by: "all",
             supported_endpoint_types: ["openai", "openai-response"],
+            input_modalities: ["text"],
           },
         ],
       });
@@ -665,6 +666,7 @@ describe("core capability dispatcher", () => {
             object: "model",
             owned_by: "openai-compatible",
             supported_endpoint_types: ["openai", "openai-response"],
+            input_modalities: ["text"],
           },
         ],
       });
@@ -727,6 +729,7 @@ describe("core capability dispatcher", () => {
             object: "model",
             owned_by: "openai-compatible",
             supported_endpoint_types: ["openai", "openai-response"],
+            input_modalities: ["text"],
           },
         ],
       });

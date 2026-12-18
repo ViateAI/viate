@@ -1,5 +1,7 @@
 export type PublicEndpointType = "openai" | "openai-response" | "openai-image" | "openai-audio" | "openai-video";
 
+export type ModelInputModality = "text" | "image";
+
 export type AdminPlugin = {
   name: string;
   version: string;
@@ -138,6 +140,7 @@ export type ConnectionModel = {
   enabled: boolean;
   custom: boolean;
   endpointTypes?: PublicEndpointType[] | null;
+  inputModalities?: ModelInputModality[];
 };
 
 export type ConnectionModelCatalog = {
@@ -163,6 +166,8 @@ export type AdminPublishedModel = {
   publicId: string;
   ownedBy: string;
   providers: AdminPublishedProvider[];
+  inputModalities: ModelInputModality[];
+  inputModalitiesOverridden: boolean;
 };
 
 export type OAuthStart =
@@ -212,6 +217,7 @@ export type PortalChannel = {
     id: string;
     name?: string;
     endpoints: PortalEndpointType[];
+    inputModalities: ModelInputModality[];
   }>;
 };
 

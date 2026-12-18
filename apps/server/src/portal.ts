@@ -127,6 +127,7 @@ export async function registerPortalRoutes(app: FastifyInstance, options: Portal
             id: model.id,
             ...(model.name ? { name: model.name } : {}),
             endpoints: model.supported_endpoint_types,
+            inputModalities: model.input_modalities,
           })),
         })),
     };

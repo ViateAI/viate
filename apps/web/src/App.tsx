@@ -10,6 +10,7 @@ import {
   type ConnectionModel,
   type ConnectionModelCatalog,
   type PublicEndpointType,
+  type ModelInputModality,
   type AuthMethod,
   type CredentialField,
   type ConnectionSettingField,
@@ -54,6 +55,7 @@ function logActionLabel(action: string): string {
 }
 
 const PUBLIC_ENDPOINT_TYPES: PublicEndpointType[] = ["openai", "openai-response", "openai-image", "openai-audio", "openai-video"];
+const INPUT_MODALITIES: ModelInputModality[] = ["text", "image"];
 
 function endpointLabel(type: PublicEndpointType): string {
   if (type === "openai") return m.endpoint_chat_completions();
@@ -61,6 +63,10 @@ function endpointLabel(type: PublicEndpointType): string {
   if (type === "openai-image") return m.endpoint_images();
   if (type === "openai-audio") return m.endpoint_audio();
   return m.endpoint_video();
+}
+
+function inputModalityLabel(modality: ModelInputModality): string {
+  return modality === "image" ? m.input_image() : m.input_text();
 }
 
 function loadedPlugins(plugins: AdminPlugin[]): AdminPlugin[] {
@@ -629,6 +635,66 @@ function EndpointFields({ types, onChange }: { types: PublicEndpointType[]; onCh
         ))}
       </div>
     </fieldset>
+  );
+}
+
+function InputModalitySummary({ modalities }: { modalities: ModelInputModality[] }) {
+  return (
+    <span className="endpoint-choices">
+      {modalities.map((modality) => (
+        <span className="badge neutral" key={modality}>{inputModalityLabel(modality)}</span>
+      ))}
+    </span>
+  );
+}
+
+function InputModalityFields({ modalities, onChange }: {
+  modalities: ModelInputModality[];
+  onChange: (modalities: ModelInputModality[]) => void;
+}) {
+  return (
+    <fieldset className="endpoint-fieldset">
+      <legend>{m.label_input_modalities()}</legend>
+      <div className="endpoint-choices">
+        {INPUT_MODALITIES.map((modality) => (
+          <label key={modality} className="endpoint-choice">
+            <input
+              type="checkbox"
+              checked={modalities.includes(modality)}
+              disabled={modalities.length === 1 && modalities.includes(modality)}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                onChange(INPUT_MODALITIES.filter((id) => id === modality ? checked : modalities.includes(id)));
+              }}
+            />
+            {inputModalityLabel(modality)}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function InputModalityEditor({ title, target, initial, onCancel, onSave }: {
+  title: string;
+  target: string;
+  initial: ModelInputModality[];
+  onCancel: () => void;
+  onSave: (modalities: ModelInputModality[]) => Promise<void>;
+}) {
+  const [modalities, setModalities] = useState(initial);
+  return (
+    <EditDialog
+      title={title}
+      target={target}
+      submitLabel={m.action_save()}
+      disabled={!modalities.length}
+      errorLabel={m.error_update}
+      onCancel={onCancel}
+      onSave={() => onSave(modalities)}
+    >
+      <InputModalityFields modalities={modalities} onChange={setModalities} />
+    </EditDialog>
   );
 }
 
@@ -1609,6 +1675,9 @@ function ModelsPage({
   const [pendingModelIds, setPendingModelIds] = useState<string[]>([]);
   const [reordering, setReordering] = useState(false);
   const [confirmModel, setConfirmModel] = useState<ConnectionModel | null>(null);
+  const [inputEditor, setInputEditor] = useState<AdminPublishedModel | null>(null);
+  const [inputReset, setInputReset] = useState<AdminPublishedModel | null>(null);
+  const [inputBusy, setInputBusy] = useState(false);
   const writeLock = useRef(false);
   const publishedRead = useRef(0);
 
@@ -1699,7 +1768,7 @@ function ModelsPage({
     return { total: models.length, enabled, disabled: models.length - enabled };
   }, [catalog]);
   const filtering = query.trim().length > 0 || visibility !== "all";
-  const inventoryLocked = busy || saving || pendingModelIds.length > 0 || reordering;
+  const inventoryLocked = busy || saving || pendingModelIds.length > 0 || reordering || inputBusy;
 
   async function movePublishedProvider(model: AdminPublishedModel, index: number, delta: number): Promise<void> {
     const next = index + delta;
@@ -1727,6 +1796,49 @@ function ModelsPage({
     } finally {
       writeLock.current = false;
       setReordering(false);
+    }
+  }
+
+  async function savePublishedInput(model: AdminPublishedModel, inputModalities: ModelInputModality[]): Promise<void> {
+    if (writeLock.current) {
+      return;
+    }
+    writeLock.current = true;
+    setInputBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ models: AdminPublishedModel[] }>(
+        `/api/admin/published-models/${encodeURIComponent(model.publicId)}/input-modalities`,
+        { method: "PUT", body: JSON.stringify({ inputModalities }) },
+      );
+      setPublished(result.models);
+      onNotice(m.edit_saved());
+    } finally {
+      writeLock.current = false;
+      setInputBusy(false);
+    }
+  }
+
+  async function resetPublishedInput(model: AdminPublishedModel): Promise<void> {
+    if (writeLock.current) {
+      return;
+    }
+    writeLock.current = true;
+    setInputBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ models: AdminPublishedModel[] }>(
+        `/api/admin/published-models/${encodeURIComponent(model.publicId)}/input-modalities`,
+        { method: "DELETE" },
+      );
+      setPublished(result.models);
+      onNotice(m.models_input_reset_done());
+    } catch (err) {
+      fail(isApiError(err) ? err.message : m.error_update());
+    } finally {
+      writeLock.current = false;
+      setInputBusy(false);
+      setInputReset(null);
     }
   }
 
@@ -1979,6 +2091,10 @@ function ModelsPage({
                               <span className={`badge ${model.enabled ? "ok" : "neutral"}`}>{model.enabled ? m.edit_model_enabled() : m.status_disabled()}</span>
                               {model.custom ? <span className="badge">{m.status_custom()}</span> : null}
                             </span>
+                            <span className="model-input-summary" aria-label={m.models_input_for({ name: model.name })}>
+                              <InputModalitySummary modalities={model.inputModalities ?? ["text"]} />
+                              {model.inputModalities == null ? <span className="meta">{m.models_input_default()}</span> : null}
+                            </span>
                             {model.custom ? (
                               <span className="model-endpoint-summary">
                                 <EndpointSummary types={endpointSelection(model)} />
@@ -2046,6 +2162,34 @@ function ModelsPage({
                     <code>{model.publicId}</code>
                     <span className="meta">
                       {model.providers.length === 1 ? model.providers[0]?.providerId : model.ownedBy}
+                    </span>
+                  </div>
+                  <div className="published-input-row">
+                    <InputModalitySummary modalities={model.inputModalities} />
+                    {model.inputModalitiesOverridden ? <span className="badge">{m.models_input_overridden()}</span> : null}
+                    <span className="row-actions">
+                      <button
+                        type="button"
+                        disabled={inventoryLocked || publishedRefresh.reading || publishedRefresh.stale}
+                        onClick={() => {
+                          onNotice(null);
+                          setInputEditor(model);
+                        }}
+                      >
+                        {m.models_input_edit()}
+                      </button>
+                      {model.inputModalitiesOverridden ? (
+                        <button
+                          type="button"
+                          disabled={inventoryLocked || publishedRefresh.reading || publishedRefresh.stale}
+                          onClick={() => {
+                            onNotice(null);
+                            setInputReset(model);
+                          }}
+                        >
+                          {m.models_input_reset()}
+                        </button>
+                      ) : null}
                     </span>
                   </div>
                   {model.providers.length > 1 ? (
@@ -2119,6 +2263,29 @@ function ModelsPage({
           }}
         />
       ) : null}
+      {inputEditor ? (
+        <InputModalityEditor
+          title={m.edit_input_modalities()}
+          target={inputEditor.publicId}
+          initial={inputEditor.inputModalities}
+          onCancel={() => setInputEditor(null)}
+          onSave={async (inputModalities) => {
+            await savePublishedInput(inputEditor, inputModalities);
+          }}
+        />
+      ) : null}
+      {inputReset ? (
+        <ConfirmDialog
+          title={m.models_input_reset_title({ id: inputReset.publicId })}
+          body={m.models_input_reset_body()}
+          confirmLabel={m.models_input_reset()}
+          busy={inputBusy}
+          onCancel={() => {
+            if (!inputBusy) setInputReset(null);
+          }}
+          onConfirm={() => resetPublishedInput(inputReset)}
+        />
+      ) : null}
     </section>
   );
 }
@@ -2131,18 +2298,25 @@ function CustomModelEditor({ connection, onCancel, onSaved }: {
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [types, setTypes] = useState<PublicEndpointType[]>([]);
+  const [modalities, setModalities] = useState<ModelInputModality[]>(["text"]);
   return (
     <EditDialog
       title={m.edit_custom_model()}
       target={connection.displayLabel || connection.providerId}
       submitLabel={m.action_add()}
-      disabled={!id.trim() || !types.length}
+      disabled={!id.trim() || !types.length || !modalities.length}
       errorLabel={m.error_add}
       onCancel={onCancel}
       onSave={async () => {
         const modelId = id.trim();
         const result = await api<ConnectionModelCatalog>(`/api/admin/connections/${connection.id}/models`, {
-          method: "POST", body: JSON.stringify({ id: modelId, name: name.trim() || undefined, endpointTypes: types }),
+          method: "POST",
+          body: JSON.stringify({
+            id: modelId,
+            name: name.trim() || undefined,
+            endpointTypes: types,
+            inputModalities: modalities,
+          }),
         });
         onSaved(result, modelId);
       }}
@@ -2150,6 +2324,7 @@ function CustomModelEditor({ connection, onCancel, onSaved }: {
       <label>{m.label_model_id()}<input value={id} onChange={(event) => setId(event.target.value)} placeholder={m.models_custom_placeholder()} autoComplete="off" required /></label>
       <label>{m.label_name()}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={m.models_optional()} autoComplete="off" /></label>
       <EndpointFields types={types} onChange={setTypes} />
+      <InputModalityFields modalities={modalities} onChange={setModalities} />
     </EditDialog>
   );
 }

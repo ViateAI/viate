@@ -6,6 +6,7 @@ import {
   type ClientApiKey,
   type GatewayUser,
   type LedgerEntry,
+  type ModelInputModality,
   type PaymentCatalog,
   type PaymentNext,
   type PaymentOrderView,
@@ -44,6 +45,10 @@ function endpointLabel(endpoint: PortalEndpointType): string {
   if (endpoint === "openai-image") return m.endpoint_image();
   if (endpoint === "openai-audio") return m.endpoint_audio();
   return m.endpoint_video();
+}
+
+function inputModalityLabel(modality: ModelInputModality): string {
+  return modality === "image" ? m.input_image() : m.input_text();
 }
 
 const LATEST_ROWS = 5;
@@ -850,6 +855,9 @@ function ChannelModels({ channel }: { channel: PortalChannel }) {
             <span className="portal-endpoint-badges">
               {model.endpoints.map((endpoint) => (
                 <span className="badge neutral" key={endpoint}>{endpointLabel(endpoint)}</span>
+              ))}
+              {model.inputModalities.map((modality) => (
+                <span className="badge neutral" key={`input-${modality}`}>{inputModalityLabel(modality)}</span>
               ))}
             </span>
           </li>
