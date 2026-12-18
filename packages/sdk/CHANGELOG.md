@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.0](https://github.com/ViateAI/viate/compare/sdk-v2.0.0...sdk-v2.1.0) (2026-12-18)
+
+
+### Features
+
+* **models:** declare model input capabilities ([cfb7ac4](https://github.com/ViateAI/viate/commit/cfb7ac4b2dc3f97a299b0743501f000117482a8d))
+* pass connection settings to provider plugins ([5786505](https://github.com/ViateAI/viate/commit/57865056837ab8501d4dbb61cd1207778b5c155c))
+
 ## [2.0.0](https://github.com/ViateAI/viate/compare/sdk-v1.0.1...sdk-v2.0.0) (2026-11-23)
 
 
