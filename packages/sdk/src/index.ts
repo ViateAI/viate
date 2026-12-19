@@ -278,18 +278,40 @@ export type ViatePlugin = {
   register(ctx: PluginContext): void | Promise<void>;
 };
 
-export const INBOUND_HEADER_ALLOWLIST = ["anthropic-beta", "anthropic-version", "openai-beta"] as const;
+export const INBOUND_HEADER_ALLOWLIST = [
+  "anthropic-beta",
+  "anthropic-version",
+  "openai-beta",
+  "session-id",
+  "session_id",
+  "x-session-id",
+  "x-session-affinity",
+  "conversation_id",
+  "conversation-id",
+  "thread-id",
+  "x-client-request-id",
+  "originator",
+  "version",
+  "user-agent",
+  "x-codex-turn-state",
+  "x-codex-turn-metadata",
+  "x-codex-window-id",
+  "x-openai-internal-codex-responses-lite",
+] as const;
 
-export const OUTBOUND_HEADER_ALLOWLIST = ["content-type", "cache-control", "retry-after"] as const;
+export const OUTBOUND_HEADER_ALLOWLIST = [
+  "content-type",
+  "cache-control",
+  "retry-after",
+  "x-codex-turn-state",
+] as const;
 
 export function pickAllowedHeaders(
   headers: Headers | Record<string, string | string[] | undefined>,
   allowlist: readonly string[] = INBOUND_HEADER_ALLOWLIST,
 ): Record<string, string> {
-  const allowed: Record<string, true> = {};
-  for (const name of allowlist) {
-    allowed[name.toLowerCase()] = true;
-  }
+  const allowed = new Set(allowlist.map((name) => name.toLowerCase()));
+  const blocked = connectionHopByHopHeaders(headers);
   const picked: Record<string, string> = {};
   const source: Array<[string, string | undefined]> =
     typeof Headers !== "undefined" && headers instanceof Headers
@@ -299,12 +321,37 @@ export function pickAllowedHeaders(
           Array.isArray(value) ? value[0] : value,
         ]);
   for (const [name, value] of source) {
-    if (!value || !allowed[name.toLowerCase()]) {
+    const key = name.toLowerCase();
+    if (!value || !allowed.has(key) || blocked.has(key)) {
       continue;
     }
-    picked[name.toLowerCase()] = value;
+    picked[key] = value;
   }
   return picked;
+}
+
+function connectionHopByHopHeaders(
+  headers: Headers | Record<string, string | string[] | undefined>,
+): Set<string> {
+  const blocked = new Set<string>();
+  const values: string[] =
+    typeof Headers !== "undefined" && headers instanceof Headers
+      ? [headers.get("connection") ?? ""]
+      : Object.entries(headers as Record<string, string | string[] | undefined>).flatMap(([name, value]) => {
+          if (name.toLowerCase() !== "connection" || !value) {
+            return [];
+          }
+          return Array.isArray(value) ? value : [value];
+        });
+  for (const raw of values) {
+    for (const part of raw.split(",")) {
+      const token = part.trim().toLowerCase();
+      if (token) {
+        blocked.add(token);
+      }
+    }
+  }
+  return blocked;
 }
 
 export function definePlugin(plugin: ViatePlugin): ViatePlugin {

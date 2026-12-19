@@ -488,7 +488,7 @@ describe("core capability dispatcher", () => {
       assert.equal(embeddings.headers["x-private"], undefined);
       assert.deepEqual(calls[0], {
         capability: "embeddings",
-        headers: { "anthropic-version": "2023-06-01" },
+        headers: { "anthropic-version": "2023-06-01", "user-agent": "lightMyRequest" },
       });
 
       const responses = await app.inject({
@@ -502,7 +502,7 @@ describe("core capability dispatcher", () => {
       assert.equal(responses.headers["x-private"], undefined);
       assert.deepEqual(calls[1], {
         capability: "responses",
-        headers: { "openai-beta": "assistants=v2" },
+        headers: { "openai-beta": "assistants=v2", "user-agent": "lightMyRequest" },
       });
 
       const compact = await app.inject({
@@ -516,7 +516,7 @@ describe("core capability dispatcher", () => {
       assert.equal(compact.headers["x-private"], undefined);
       assert.deepEqual(calls[2], {
         capability: "responsesCompact",
-        headers: { "openai-beta": "assistants=v2" },
+        headers: { "openai-beta": "assistants=v2", "user-agent": "lightMyRequest" },
         body: { model: "demo", input: "hello", stream: false, include: ["reasoning.encrypted_content"] },
       });
     } finally {
