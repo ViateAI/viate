@@ -27,6 +27,13 @@ import { ConfirmDialog, useDialogDismiss } from "./dialog";
 import { EditDialog, keepEditorOnPop, useRefreshAfterWrite } from "./edit-dialog";
 import { formatDateTime } from "./format";
 import { LocaleSwitch } from "./locale-switch";
+import {
+  EMPTY_MODEL_SELECTION,
+  getModelSelectionState,
+  pruneModelSelection,
+  toggleAllVisibleSelection,
+  toggleModelSelection,
+} from "./model-selection";
 import { OAuthClientsPage } from "./oauth-clients";
 import { PageActions, PageActionsProvider, PageActionsSlot } from "./page-actions";
 import { m } from "./paraglide/messages.js";
@@ -1672,7 +1679,9 @@ function ModelsPage({
   }
   const [editor, setEditor] = useState<{ connection: Connection; model?: ConnectionModel } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [bulkAction, setBulkAction] = useState<"enable" | "disable" | null>(null);
   const [pendingModelIds, setPendingModelIds] = useState<string[]>([]);
+  const [selectedModelIds, setSelectedModelIds] = useState<ReadonlySet<string>>(EMPTY_MODEL_SELECTION);
   const [reordering, setReordering] = useState(false);
   const [confirmModel, setConfirmModel] = useState<ConnectionModel | null>(null);
   const [inputEditor, setInputEditor] = useState<AdminPublishedModel | null>(null);
@@ -1680,6 +1689,7 @@ function ModelsPage({
   const [inputBusy, setInputBusy] = useState(false);
   const writeLock = useRef(false);
   const publishedRead = useRef(0);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   const selected = connections?.find((connection) => connection.id === selectedConnectionId) ?? null;
   const catalog = inventory?.connectionId === selected?.id ? inventory : null;
@@ -1723,6 +1733,8 @@ function ModelsPage({
   }, []);
 
   useEffect(() => {
+    setSelectedModelIds(EMPTY_MODEL_SELECTION);
+    setBulkAction(null);
     if (!selectedConnectionId) {
       setCatalog(null);
       return;
@@ -1762,6 +1774,20 @@ function ModelsPage({
       return model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle);
     });
   }, [catalog, query, visibility]);
+  const visibleModelIds = useMemo(() => filtered.map((model) => model.id), [filtered]);
+  useEffect(() => {
+    setSelectedModelIds((current) => pruneModelSelection(current, visibleModelIds));
+  }, [visibleModelIds]);
+  const selection = useMemo(
+    () => getModelSelectionState(selectedModelIds, visibleModelIds),
+    [selectedModelIds, visibleModelIds],
+  );
+  const selectedIdSet = useMemo(() => new Set(selection.selectedIds), [selection.selectedIds]);
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = selection.indeterminate;
+    }
+  }, [selection.indeterminate, visibleModelIds.length]);
   const totals = useMemo(() => {
     const models = catalog?.models ?? [];
     const enabled = models.filter((model) => model.enabled).length;
@@ -1895,13 +1921,14 @@ function ModelsPage({
     }
   }
 
-  async function setShownEnabled(enabled: boolean): Promise<void> {
-    if (!selected || filtered.length === 0 || writeLock.current) {
+  async function setSelectedEnabled(enabled: boolean): Promise<void> {
+    const modelIds = selection.selectedIds;
+    if (!selected || modelIds.length === 0 || writeLock.current) {
       return;
     }
-    const modelIds = filtered.map((model) => model.id);
     writeLock.current = true;
     setSaving(true);
+    setBulkAction(enabled ? "enable" : "disable");
     setPendingModelIds(modelIds);
     setError(null);
     try {
@@ -1910,13 +1937,19 @@ function ModelsPage({
         body: JSON.stringify({ modelIds, enabled }),
       });
       setCatalog(result);
-      onNotice(m.edit_saved());
+      setSelectedModelIds(EMPTY_MODEL_SELECTION);
+      onNotice(
+        enabled
+          ? m.models_bulk_enabled({ count: modelIds.length })
+          : m.models_bulk_disabled({ count: modelIds.length }),
+      );
       await publishedRefresh.read();
     } catch (err) {
       fail(isApiError(err) ? err.message : m.error_update());
     } finally {
       writeLock.current = false;
       setSaving(false);
+      setBulkAction(null);
       setPendingModelIds([]);
     }
   }
@@ -2017,37 +2050,71 @@ function ModelsPage({
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder={m.models_filter_placeholder()}
                     type="search"
+                    disabled={inventoryLocked}
                   />
                 </label>
-               <div className="segmented" role="group" aria-label={m.models_status()}>
-                 <button type="button" aria-pressed={visibility === "all"} onClick={() => setVisibility("all")}>
-                   {m.visibility_all({ count: String(totals.total) })}
-                 </button>
-                 <button type="button" aria-pressed={visibility === "enabled"} onClick={() => setVisibility("enabled")}>
-                   {m.visibility_enabled({ count: String(totals.enabled) })}
-                 </button>
-                 <button type="button" aria-pressed={visibility === "disabled"} onClick={() => setVisibility("disabled")}>
-                   {m.visibility_disabled({ count: String(totals.disabled) })}
-                 </button>
+                <div className="segmented" role="group" aria-label={m.models_status()}>
+                  <button type="button" disabled={inventoryLocked} aria-pressed={visibility === "all"} onClick={() => setVisibility("all")}>
+                    {m.visibility_all({ count: String(totals.total) })}
+                  </button>
+                  <button type="button" disabled={inventoryLocked} aria-pressed={visibility === "enabled"} onClick={() => setVisibility("enabled")}>
+                    {m.visibility_enabled({ count: String(totals.enabled) })}
+                  </button>
+                  <button type="button" disabled={inventoryLocked} aria-pressed={visibility === "disabled"} onClick={() => setVisibility("disabled")}>
+                    {m.visibility_disabled({ count: String(totals.disabled) })}
+                  </button>
                 </div>
-                <button
-                  className="ghost"
-                  type="button"
-                  disabled={saving || filtered.length === 0 || inventoryLocked}
-                  onClick={() => void setShownEnabled(true)}
-                >
-                  {m.action_enable_shown()}
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  disabled={saving || filtered.length === 0 || inventoryLocked}
-                  onClick={() => void setShownEnabled(false)}
-                >
-                  {m.action_disable_shown()}
-                </button>
               </div>
             </div>
+            {catalog && catalog.models.length > 0 ? (
+              <div className="model-bulk-bar" role="region" aria-label={m.models_bulk_actions()}>
+                <span
+                  className={selection.selectedCount > 0 ? "model-selection-pill has-selection" : "model-selection-pill"}
+                  aria-live="polite"
+                >
+                  {selection.selectedCount > 0 ? <span className="model-selection-dot" aria-hidden="true" /> : null}
+                  {m.models_selected_count({ count: String(selection.selectedCount) })}
+                </span>
+                <div className="model-bulk-actions">
+                  <button
+                    className={selection.selectedCount > 0 ? "model-bulk-btn has-selection" : "model-bulk-btn"}
+                    type="button"
+                    disabled={selection.selectedCount === 0 || inventoryLocked}
+                    onClick={() => void setSelectedEnabled(true)}
+                  >
+                    <span className="model-bulk-btn-label">
+                      <span className="model-bulk-btn-sizer" aria-hidden="true">{m.action_enable_selected()}</span>
+                      <span className="model-bulk-btn-sizer" aria-hidden="true">{m.busy_saving()}</span>
+                      <span className="model-bulk-btn-text">
+                        {bulkAction === "enable" ? m.busy_saving() : m.action_enable_selected()}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    className={selection.selectedCount > 0 ? "model-bulk-btn has-selection" : "model-bulk-btn"}
+                    type="button"
+                    disabled={selection.selectedCount === 0 || inventoryLocked}
+                    onClick={() => void setSelectedEnabled(false)}
+                  >
+                    <span className="model-bulk-btn-label">
+                      <span className="model-bulk-btn-sizer" aria-hidden="true">{m.action_disable_selected()}</span>
+                      <span className="model-bulk-btn-sizer" aria-hidden="true">{m.busy_saving()}</span>
+                      <span className="model-bulk-btn-text">
+                        {bulkAction === "disable" ? m.busy_saving() : m.action_disable_selected()}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    className={selection.selectedCount > 0 ? "ghost model-bulk-clear is-active" : "ghost model-bulk-clear"}
+                    type="button"
+                    disabled={selection.selectedCount === 0 || inventoryLocked}
+                    onClick={() => setSelectedModelIds(EMPTY_MODEL_SELECTION)}
+                  >
+                    {m.action_clear_selection()}
+                  </button>
+                </div>
+              </div>
+            ) : null}
             <div className="model-scroll">
               {!catalog ? (
                 <p className="empty">{m.models_loading()}</p>
@@ -2062,6 +2129,7 @@ function ModelsPage({
                   <button
                     className="ghost"
                     type="button"
+                    disabled={inventoryLocked}
                     onClick={() => {
                       setQuery("");
                       setVisibility("all");
@@ -2077,56 +2145,91 @@ function ModelsPage({
                   </caption>
                   <thead>
                     <tr>
-                      <th scope="col">{m.label_model()}</th>
+                      <th scope="col">
+                        <div className="model-table-head">
+                          <label className="model-check">
+                            <input
+                              ref={selectAllRef}
+                              type="checkbox"
+                              checked={selection.allSelected}
+                              disabled={inventoryLocked || filtered.length === 0}
+                              aria-label={m.models_select_all_shown()}
+                              onChange={() => {
+                                setSelectedModelIds((current) => toggleAllVisibleSelection(current, visibleModelIds));
+                              }}
+                            />
+                          </label>
+                          <span>{m.label_model()}</span>
+                        </div>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filtered.map((model) => (
-                      <tr key={model.id} className={model.enabled ? "is-enabled" : undefined}>
-                        <td>
-                          <div className="model-line">
-                            <span className="model-name">
-                              <span className={model.name === model.id ? "model-id" : undefined}>{model.name}</span>
-                              {model.name !== model.id ? <code>{model.id}</code> : null}
-                              <span className={`badge ${model.enabled ? "ok" : "neutral"}`}>{model.enabled ? m.edit_model_enabled() : m.status_disabled()}</span>
-                              {model.custom ? <span className="badge">{m.status_custom()}</span> : null}
-                            </span>
-                            <span className="model-input-summary" aria-label={m.models_input_for({ name: model.name })}>
-                              <InputModalitySummary modalities={model.inputModalities ?? ["text"]} />
-                              {model.inputModalities == null ? <span className="meta">{m.models_input_default()}</span> : null}
-                            </span>
-                            {model.custom ? (
-                              <span className="model-endpoint-summary">
-                                <EndpointSummary types={endpointSelection(model)} />
-                                {model.endpointTypes == null ? <span className="meta">{m.status_inherited()}</span> : null}
-                              </span>
-                            ) : null}
-                            <span className="model-actions">
-                              <button type="button" disabled={inventoryLocked}
-                                aria-label={model.enabled ? m.models_disable({ name: model.name }) : m.models_enable({ name: model.name })}
-                                onClick={() => void setModelEnabled(model.id, !model.enabled)}
-                              >{model.enabled ? m.action_disable() : m.action_enable()}</button>
-                              {model.custom ? <>
-                                <button type="button" disabled={inventoryLocked} onClick={() => {
-                                  if (selected) {
-                                    onNotice(null);
-                                    setEditor({ connection: selected, model });
-                                  }
-                                }}>{m.edit_model()}</button>
-                                <button
-                                  className="danger"
-                                  type="button"
+                    {filtered.map((model) => {
+                      const isSelected = selectedIdSet.has(model.id);
+                      const rowClass = [model.enabled ? "is-enabled" : "", isSelected ? "is-selected" : ""]
+                        .filter(Boolean)
+                        .join(" ") || undefined;
+                      return (
+                        <tr key={model.id} className={rowClass}>
+                          <td>
+                            <div className="model-line">
+                              <label className="model-check">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
                                   disabled={inventoryLocked}
-                                  onClick={() => setConfirmModel(model)}
-                                >
-                                  {m.action_remove()}
-                                </button>
-                              </> : null}
-                            </span>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                                  aria-label={m.models_select({ name: model.name })}
+                                  onChange={() => {
+                                    setSelectedModelIds((current) => toggleModelSelection(current, model.id));
+                                  }}
+                                />
+                              </label>
+                              <div className="model-row-main">
+                                <span className="model-name">
+                                  <span className={model.name === model.id ? "model-id" : undefined}>{model.name}</span>
+                                  {model.name !== model.id ? <code>{model.id}</code> : null}
+                                  <span className={`badge ${model.enabled ? "ok" : "neutral"}`}>{model.enabled ? m.edit_model_enabled() : m.status_disabled()}</span>
+                                  {model.custom ? <span className="badge">{m.status_custom()}</span> : null}
+                                </span>
+                                <span className="model-input-summary" aria-label={m.models_input_for({ name: model.name })}>
+                                  <InputModalitySummary modalities={model.inputModalities ?? ["text"]} />
+                                  {model.inputModalities == null ? <span className="meta">{m.models_input_default()}</span> : null}
+                                </span>
+                                {model.custom ? (
+                                  <span className="model-endpoint-summary">
+                                    <EndpointSummary types={endpointSelection(model)} />
+                                    {model.endpointTypes == null ? <span className="meta">{m.status_inherited()}</span> : null}
+                                  </span>
+                                ) : null}
+                                <span className="model-actions">
+                                  <button type="button" disabled={inventoryLocked}
+                                    aria-label={model.enabled ? m.models_disable({ name: model.name }) : m.models_enable({ name: model.name })}
+                                    onClick={() => void setModelEnabled(model.id, !model.enabled)}
+                                  >{model.enabled ? m.action_disable() : m.action_enable()}</button>
+                                  {model.custom ? <>
+                                    <button type="button" disabled={inventoryLocked} onClick={() => {
+                                      if (selected) {
+                                        onNotice(null);
+                                        setEditor({ connection: selected, model });
+                                      }
+                                    }}>{m.edit_model()}</button>
+                                    <button
+                                      className="danger"
+                                      type="button"
+                                      disabled={inventoryLocked}
+                                      onClick={() => setConfirmModel(model)}
+                                    >
+                                      {m.action_remove()}
+                                    </button>
+                                  </> : null}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}

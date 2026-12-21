@@ -35,6 +35,7 @@
   "action_cancel": "Cancel",
   "action_clear_all": "Clear all",
   "action_clear_filter": "Clear filter",
+  "action_clear_selection": "Clear selection",
   "action_clear_shown": "Clear shown",
   "action_close": "Close",
   "action_configure": "Configure",
@@ -48,10 +49,10 @@
   "action_create_key": "Create API key",
   "action_delete": "Delete",
   "action_disable": "Disable",
-  "action_disable_shown": "Disable shown",
+  "action_disable_selected": "Disable selected",
   "action_edit": "Edit",
   "action_enable": "Enable",
-  "action_enable_shown": "Enable shown",
+  "action_enable_selected": "Enable selected",
   "action_install": "Install plugin",
   "action_log_out": "Log out",
   "action_manage": "Manage",
@@ -385,9 +386,33 @@
   "models_published_empty_title": "No published models",
   "models_published_loading": "Loading public catalog.",
   "models_published_loading_rows": "Loading published models…",
+  "models_bulk_actions": "Bulk actions",
+  "models_bulk_disabled": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Disabled {count: number} model.",
+        "countPlural=other": "Disabled {count: number} models."
+      }
+    }
+  ],
+  "models_bulk_enabled": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Enabled {count: number} model.",
+        "countPlural=other": "Enabled {count: number} models."
+      }
+    }
+  ],
   "models_removed": "Removed {id}.",
   "models_remove_body": "This custom model is removed from the connection.",
   "models_remove_title": "Remove {name}?",
+  "models_select": "Select {name}",
+  "models_select_all_shown": "Select all shown models",
+  "models_selected_count": "{count} selected",
   "models_status": "Model status",
   "models_up": "Up",
   "models_down": "Down",

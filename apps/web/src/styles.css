@@ -680,6 +680,99 @@ textarea {
   gap: 8px;
 }
 
+.model-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 46px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--canvas);
+}
+
+.model-selection-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.78rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.model-selection-pill.has-selection {
+  border-color: color-mix(in srgb, var(--foreground) 65%, var(--border));
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.model-selection-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--foreground);
+  flex-shrink: 0;
+}
+
+.model-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-bulk-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.model-bulk-btn.has-selection {
+  border-color: color-mix(in srgb, var(--foreground) 45%, var(--border));
+  color: var(--foreground);
+}
+
+.model-bulk-btn-label {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+
+.model-bulk-btn-sizer,
+.model-bulk-btn-text {
+  grid-area: 1 / 1;
+}
+
+.model-bulk-btn-sizer {
+  visibility: hidden;
+  pointer-events: none;
+  height: 0;
+  overflow: hidden;
+}
+
+.model-bulk-clear {
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 0.82rem;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.model-bulk-clear.is-active {
+  color: var(--foreground);
+}
+
 .endpoint-fieldset {
   border: 0;
   margin: 0;
@@ -803,24 +896,68 @@ textarea {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 6px 12px;
+  padding: 3px 12px;
   background: var(--muted);
   color: var(--muted-foreground);
   font-size: 0.75rem;
   font-weight: 600;
 }
 
+.model-table-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
 .model-table tr:last-child td {
   border-bottom: 0;
 }
 
+.model-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.model-check:has(input:disabled) {
+  cursor: not-allowed;
+}
+
+.model-check input {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: inherit;
+}
+
 .model-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
+  background: var(--background);
+}
+
+.model-row-main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  min-height: 32px;
-  padding: 2px 12px;
+  gap: 6px 10px;
+  min-width: 0;
+  min-height: 28px;
 }
 
 .model-actions {
@@ -847,16 +984,39 @@ textarea {
 }
 
 .model-line:hover {
-  background: var(--muted);
+  background: color-mix(in srgb, var(--foreground) 3%, var(--background));
 }
 
 .model-table tr.is-enabled .model-line {
-  background: color-mix(in srgb, var(--ok) 7%, var(--background));
+  background: color-mix(in srgb, var(--ok) 6%, var(--background));
   box-shadow: inset 3px 0 0 var(--ok);
 }
 
 .model-table tr.is-enabled .model-line:hover {
-  background: color-mix(in srgb, var(--ok) 12%, var(--background));
+  background: color-mix(in srgb, var(--ok) 10%, var(--background));
+}
+
+.model-table tr.is-selected .model-line {
+  background: color-mix(in srgb, var(--foreground) 7.5%, var(--background));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 14%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--foreground) 14%, transparent);
+}
+
+.model-table tr.is-selected .model-line:hover {
+  background: color-mix(in srgb, var(--foreground) 10.5%, var(--background));
+}
+
+.model-table tr.is-enabled.is-selected .model-line {
+  background: color-mix(in srgb, var(--ok) 9%, color-mix(in srgb, var(--foreground) 5.5%, var(--background)));
+  box-shadow:
+    inset 3px 0 0 var(--ok),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 12%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.model-table tr.is-enabled.is-selected .model-line:hover {
+  background: color-mix(in srgb, var(--ok) 12%, color-mix(in srgb, var(--foreground) 7%, var(--background)));
 }
 
 .model-name {
@@ -1610,6 +1770,85 @@ body:has(.edit-dialog[open]) { overflow: hidden; }
 
   .model-line {
     min-height: 44px;
+    padding: 4px 8px;
+    gap: 4px;
+  }
+
+  .model-row-main {
+    min-height: 44px;
+    padding-top: 11px;
+    padding-bottom: 4px;
+    align-items: center;
+  }
+
+  .model-row-main .model-actions {
+    margin-left: 0;
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .model-table th {
+    min-height: 44px;
+    padding: 0 8px;
+  }
+
+  .model-table-head {
+    min-height: 44px;
+    gap: 4px;
+  }
+
+  .model-check {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .model-check input {
+    width: 18px;
+    height: 18px;
+    min-width: 18px;
+    min-height: 18px;
+  }
+
+  .model-bulk-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "count clear"
+      "enable disable";
+    gap: 8px;
+    padding: 8px 12px;
+    align-items: center;
+  }
+
+  .model-selection-pill {
+    grid-area: count;
+    justify-self: start;
+  }
+
+  .model-bulk-actions {
+    display: contents;
+  }
+
+  .model-bulk-clear {
+    grid-area: clear;
+    justify-self: end;
+    min-height: 44px;
+    padding: 0 8px;
+  }
+
+  .model-bulk-btn {
+    min-height: 44px;
+    width: 100%;
+  }
+
+  .model-bulk-btn:first-child {
+    grid-area: enable;
+  }
+
+  .model-bulk-btn:nth-child(2) {
+    grid-area: disable;
   }
 
   .model-scroll {
