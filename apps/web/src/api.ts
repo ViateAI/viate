@@ -36,6 +36,7 @@ export type AdminPlugin = {
   hasKeepalive: boolean;
   hasSubscription: boolean;
   advertisedEndpointTypes: PublicEndpointType[];
+  advertisedEndpointTypesOverridden: boolean;
   connectionSettings: ConnectionSettingField[];
 };
 

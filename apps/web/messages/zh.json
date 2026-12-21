@@ -284,6 +284,13 @@
 
   "plugins_applied": "插件已重新加载。",
   "plugins_advertised": "出现在 GET /v1/models 中。请求本身不变。",
+  "plugins_endpoints_auto": "自动推导",
+  "plugins_endpoints_manual": "已手动配置",
+  "plugins_endpoints_implemented": "插件已实现：{endpoints}。",
+  "plugins_endpoints_implemented_none": "插件未实现可映射的公开端点。",
+  "plugins_endpoints_capability_tag": "已实现",
+  "plugins_endpoints_reset": "恢复自动推导",
+  "plugins_endpoints_reset_done": "公开端点已恢复自动推导。",
   "plugins_empty_body": "填入官方压缩包路径即可开始。",
   "plugins_empty_title": "尚未安装插件",
   "plugins_install_hint": "本地路径、压缩包、git URL 或 npm 包。开头的短横线会被拒绝。",

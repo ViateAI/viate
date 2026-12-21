@@ -269,7 +269,7 @@ describe("AdminStore connection models", () => {
           id: "keep",
           object: "model",
           owned_by: "openai-compatible",
-          supported_endpoint_types: ["openai", "openai-response"],
+          supported_endpoint_types: [],
           input_modalities: ["text"],
         },
       ],
@@ -296,7 +296,7 @@ describe("AdminStore connection models", () => {
         id: "gpt-4o",
         object: "model",
         owned_by: "openai-compatible",
-        supported_endpoint_types: ["openai", "openai-response"],
+        supported_endpoint_types: [],
         input_modalities: ["text"],
       },
     ]);
@@ -306,7 +306,7 @@ describe("AdminStore connection models", () => {
         id: "gpt-4o",
         object: "model",
         owned_by: "viate",
-        supported_endpoint_types: ["openai", "openai-response"],
+        supported_endpoint_types: [],
         input_modalities: ["text"],
         children: [
           { id: "openai-compatible/gpt-4o", owned_by: "openai-compatible" },
@@ -466,7 +466,7 @@ describe("AdminStore public catalog proxy fields", () => {
         object: "model",
         owned_by: "viate",
         name: "GPT-4o",
-        supported_endpoint_types: ["openai", "openai-response"],
+        supported_endpoint_types: [],
         context_length: 200000,
         input_modalities: ["text"],
         children: [
@@ -482,7 +482,7 @@ describe("AdminStore public catalog proxy fields", () => {
     store.putCredentials(connection.id, { token: "a" }, "codex");
     store.replaceConnectionModels(connection.id, [{ id: "gpt-5.5" }]);
     store.setActive(connection.id, true);
-    assert.deepEqual(store.getAdvertisedEndpointTypes("codex"), ["openai", "openai-response"]);
+    assert.deepEqual(store.getAdvertisedEndpointTypes("codex"), []);
     assert.deepEqual(store.setAdvertisedEndpointTypes("codex", ["openai-response"]), ["openai-response"]);
     const catalog = store.listPublicCatalog().data.find((model) => model.id === "gpt-5.5");
     assert.deepEqual(catalog, {
@@ -666,10 +666,7 @@ describe("AdminStore public catalog proxy fields", () => {
       migrated.replaceConnectionModels(connection.id, [{ id: "gpt-4o", context_length: 128000 }]);
       migrated.setActive(connection.id, true);
       assert.equal(migrated.listPublicCatalog().data[0]?.context_length, 128000);
-      assert.deepEqual(migrated.listPublicCatalog().data[0]?.supported_endpoint_types, [
-        "openai",
-        "openai-response",
-      ]);
+      assert.deepEqual(migrated.listPublicCatalog().data[0]?.supported_endpoint_types, []);
     } finally {
       migrated.close();
       await rm(dataDir, { recursive: true, force: true });

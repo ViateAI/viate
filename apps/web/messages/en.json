@@ -284,6 +284,13 @@
 
   "plugins_applied": "Plugins reloaded.",
   "plugins_advertised": "Advertised on GET /v1/models. Requests are unchanged.",
+  "plugins_endpoints_auto": "Auto",
+  "plugins_endpoints_manual": "Manual",
+  "plugins_endpoints_implemented": "Plugin implements: {endpoints}.",
+  "plugins_endpoints_implemented_none": "Plugin implements no mappable public endpoints.",
+  "plugins_endpoints_capability_tag": "Implemented",
+  "plugins_endpoints_reset": "Reset to auto",
+  "plugins_endpoints_reset_done": "Advertised endpoints reset to automatic derivation.",
   "plugins_empty_body": "Add an official tarball path to get started.",
   "plugins_empty_title": "No plugins installed",
   "plugins_install_hint": "Local path, tarball, git URL, or npm package. Leading dashes are rejected.",

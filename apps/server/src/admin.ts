@@ -13,7 +13,7 @@ import type {
   ProviderHandler,
 } from "@viateai/sdk";
 import { buildSubscriptionViews, type SubscriptionScheduler } from "./subscription.js";
-import { VIATE_DEFAULT_ENDPOINT_TYPES, type ProxyEndpointType } from "./endpoints.js";
+import { type ProxyEndpointType } from "./endpoints.js";
 import { authError, headerValue, verifyWebWrite, type WebAuth } from "./web-auth.js";
 import { registerOAuthClientRoutes } from "./oauth.js";
 import { readRequestPayload, type RequestLogRecorder } from "./request-logs.js";
@@ -68,6 +68,7 @@ export type AdminPluginView = {
   hasKeepalive: boolean;
   hasSubscription: boolean;
   advertisedEndpointTypes: ProxyEndpointType[];
+  advertisedEndpointTypesOverridden: boolean;
   connectionSettings: ConnectionSettingField[];
 };
 
@@ -328,6 +329,23 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     const body = asRecord(request.body);
     try {
       options.store.setAdvertisedEndpointTypes(id, body.advertisedEndpointTypes);
+      return { plugins: await pluginViews() };
+    } catch (error) {
+      return sendStoreError(reply, error);
+    }
+  });
+
+  app.delete("/api/admin/providers/:providerId/advertised-endpoints", async (request, reply) => {
+    const { providerId } = request.params as { providerId: string };
+    const id = decodeURIComponent(providerId).trim();
+    if (!id) {
+      return reply.code(400).send({ error: { message: "providerId is required", type: "viate_error" } });
+    }
+    if (!providers.has(id) && !options.store.hasExplicitAdvertisedEndpointTypes(id)) {
+      return reply.code(404).send({ error: { message: "provider not loaded", type: "viate_error" } });
+    }
+    try {
+      options.store.clearAdvertisedEndpointTypes(id);
       return { plugins: await pluginViews() };
     } catch (error) {
       return sendStoreError(reply, error);
@@ -1084,9 +1102,8 @@ function toPluginViews(
       hasKeepalive: Boolean(provider?.keepalive),
       hasSubscription: Boolean(provider?.subscription),
       connectionSettings: provider?.connectionSettings ?? [],
-      advertisedEndpointTypes: plugin.id
-        ? store.getAdvertisedEndpointTypes(plugin.id)
-        : [...VIATE_DEFAULT_ENDPOINT_TYPES],
+      advertisedEndpointTypes: plugin.id ? store.getAdvertisedEndpointTypes(plugin.id) : [],
+      advertisedEndpointTypesOverridden: plugin.id ? store.hasExplicitAdvertisedEndpointTypes(plugin.id) : false,
     };
   });
 }

@@ -7,7 +7,6 @@ import {
   filterPublicEndpointTypes,
   parseAdvertisedEndpointTypes,
   parseRequiredEndpointTypes,
-  VIATE_DEFAULT_ENDPOINT_TYPES,
   VIATE_PUBLIC_ENDPOINT_TYPES,
   type ProxyEndpointType,
 } from "./endpoints.js";
@@ -596,6 +595,7 @@ export class AdminStore {
   private readonly key: Buffer;
   readonly dataDir: string;
   private readonly credentialsListeners = new Set<(connectionId: string) => void>();
+  private defaultEndpointTypesResolver: ((providerId: string) => ProxyEndpointType[]) | null = null;
 
   private constructor(db: DatabaseSync, key: Buffer, dataDir: string) {
     this.db = db;
@@ -1579,21 +1579,36 @@ export class AdminStore {
     return rows.map((row) => row.provider_id);
   }
 
+  setDefaultEndpointTypesResolver(resolver: ((providerId: string) => ProxyEndpointType[]) | null): void {
+    this.defaultEndpointTypesResolver = resolver;
+  }
+
+  hasExplicitAdvertisedEndpointTypes(providerId: string): boolean {
+    const id = providerId.trim();
+    if (!id) {
+      return false;
+    }
+    const row = this.db
+      .prepare("SELECT 1 FROM provider_advertised_endpoints WHERE provider_id = ?")
+      .get(id);
+    return row !== undefined;
+  }
+
   getAdvertisedEndpointTypes(providerId: string): ProxyEndpointType[] {
     const id = providerId.trim();
     if (!id) {
-      return [...VIATE_DEFAULT_ENDPOINT_TYPES];
+      return [];
     }
     const row = this.db
       .prepare("SELECT endpoint_types FROM provider_advertised_endpoints WHERE provider_id = ?")
       .get(id) as { endpoint_types: string } | undefined;
     if (!row) {
-      return [...VIATE_DEFAULT_ENDPOINT_TYPES];
+      return this.defaultEndpointTypesResolver ? filterPublicEndpointTypes(this.defaultEndpointTypesResolver(id)) : [];
     }
     try {
       return parseAdvertisedEndpointTypes(JSON.parse(row.endpoint_types) as unknown);
     } catch {
-      return [...VIATE_DEFAULT_ENDPOINT_TYPES];
+      return [];
     }
   }
 
@@ -1611,6 +1626,15 @@ export class AdminStore {
       )
       .run(id, JSON.stringify(advertised), new Date().toISOString());
     return advertised;
+  }
+
+  clearAdvertisedEndpointTypes(providerId: string): ProxyEndpointType[] {
+    const id = providerId.trim();
+    if (!id) {
+      throw Object.assign(new Error("providerId is required"), { statusCode: 400 });
+    }
+    this.db.prepare("DELETE FROM provider_advertised_endpoints WHERE provider_id = ?").run(id);
+    return this.getAdvertisedEndpointTypes(id);
   }
 
   listAdminPublishedModels(): AdminPublishedModel[] {

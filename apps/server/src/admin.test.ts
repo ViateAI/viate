@@ -930,6 +930,7 @@ describe("admin API", () => {
     assert.equal(plugin.hasKeepalive, true);
     assert.equal(plugin.hasSubscription, false);
     assert.deepEqual(plugin.advertisedEndpointTypes, ["openai", "openai-response"]);
+    assert.equal(plugin.advertisedEndpointTypesOverridden, false);
 
     const orphan = store.createConnection("uninstalled");
     assert.equal(store.getConnection(orphan.id)?.providerId, "uninstalled");
@@ -1811,6 +1812,7 @@ describe("admin connection models", () => {
     });
     assert.equal(updated.statusCode, 200);
     assert.deepEqual(updated.json().plugins[0]?.advertisedEndpointTypes, ["openai-response"]);
+    assert.equal(updated.json().plugins[0]?.advertisedEndpointTypesOverridden, true);
 
     const models = await authed(app, session, { method: "GET", url: "/api/admin/published-models" });
     assert.equal(models.statusCode, 200);

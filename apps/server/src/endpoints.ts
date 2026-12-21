@@ -1,3 +1,5 @@
+import type { ProviderHandler } from "@viateai/sdk";
+
 export const VIATE_PUBLIC_ENDPOINT_TYPES = [
   "openai",
   "openai-response",
@@ -9,7 +11,46 @@ export const VIATE_PUBLIC_ENDPOINT_TYPES = [
 
 export type ProxyEndpointType = (typeof VIATE_PUBLIC_ENDPOINT_TYPES)[number];
 
-export const VIATE_DEFAULT_ENDPOINT_TYPES = ["openai", "openai-response"] as const satisfies readonly ProxyEndpointType[];
+/**
+ * Derives default advertised endpoint types from a loaded provider's implemented methods.
+ * Layer 1 (general reasoning/chat protocols) takes precedence so mixed providers do not
+ * attach multimedia endpoints to every synced chat model. Layer 2 covers pure multimedia
+ * providers only when no Layer 1 capability is implemented.
+ */
+export function deriveDefaultEndpointTypes(provider: ProviderHandler | undefined): ProxyEndpointType[] {
+  if (!provider) {
+    return [];
+  }
+  const general: ProxyEndpointType[] = [];
+  if (typeof provider.chatCompletions === "function") {
+    general.push("openai");
+  }
+  if (typeof provider.responses === "function") {
+    general.push("openai-response");
+  }
+  if (typeof provider.interactions === "function") {
+    general.push("google-interactions");
+  }
+  if (general.length > 0) {
+    return filterPublicEndpointTypes(general);
+  }
+  const media: ProxyEndpointType[] = [];
+  if (typeof provider.imageGenerations === "function" || typeof provider.imageEdits === "function") {
+    media.push("openai-image");
+  }
+  if (typeof provider.audioSpeech === "function" || typeof provider.audioTranscriptions === "function") {
+    media.push("openai-audio");
+  }
+  if (
+    typeof provider.videoGenerations === "function" ||
+    typeof provider.videoEdits === "function" ||
+    typeof provider.videoExtensions === "function" ||
+    typeof provider.videoResult === "function"
+  ) {
+    media.push("openai-video");
+  }
+  return filterPublicEndpointTypes(media);
+}
 
 const ENDPOINT_TYPE_BY_ID: Record<string, ProxyEndpointType> = {
   openai: "openai",

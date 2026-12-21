@@ -80,6 +80,34 @@ function endpointLabel(type: PublicEndpointType): string {
   return m.endpoint_google_interactions();
 }
 
+function implementedEndpointTypes(capabilities: AdminPlugin["capabilities"]): PublicEndpointType[] {
+  const has = (name: AdminPlugin["capabilities"][number]) => capabilities.includes(name);
+  const implemented: PublicEndpointType[] = [];
+  if (has("chatCompletions")) implemented.push("openai");
+  if (has("responses")) implemented.push("openai-response");
+  if (has("imageGenerations") || has("imageEdits")) implemented.push("openai-image");
+  if (has("audioSpeech") || has("audioTranscriptions")) implemented.push("openai-audio");
+  if (has("videoGenerations") || has("videoEdits") || has("videoExtensions") || has("videoResult")) {
+    implemented.push("openai-video");
+  }
+  if (has("interactions")) implemented.push("google-interactions");
+  return implemented;
+}
+
+function EndpointSourceBadge({ overridden }: { overridden: boolean }) {
+  return (
+    <span className={overridden ? "badge manual" : "badge neutral"}>
+      {overridden ? m.plugins_endpoints_manual() : m.plugins_endpoints_auto()}
+    </span>
+  );
+}
+
+function endpointHintText(implemented: PublicEndpointType[]): string {
+  return implemented.length > 0
+    ? m.plugins_endpoints_implemented({ endpoints: implemented.map(endpointLabel).join(", ") })
+    : m.plugins_endpoints_implemented_none();
+}
+
 function inputModalityLabel(modality: ModelInputModality): string {
   return modality === "image" ? m.input_image() : m.input_text();
 }
@@ -500,12 +528,21 @@ function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
               <div><dt>{m.label_source()}</dt><dd>{plugin.source}</dd></div>
               {plugin.id ? <div><dt>{m.label_provider()}</dt><dd>{plugin.id}</dd></div> : null}
             </dl>
-            {plugin.id ? (
-              <p className="meta endpoint-line">
-                {m.plugins_advertised()}
-                <EndpointSummary types={plugin.advertisedEndpointTypes} />
-              </p>
-            ) : null}
+            {plugin.id ? (() => {
+              const implemented = implementedEndpointTypes(plugin.capabilities);
+              return (
+                <>
+                  <p className="meta endpoint-line">
+                    {m.plugins_advertised()}
+                    <EndpointSourceBadge overridden={plugin.advertisedEndpointTypesOverridden} />
+                    <EndpointSummary types={plugin.advertisedEndpointTypes} />
+                  </p>
+                  {implemented.length > 0 || (plugin.status === "active" && !plugin.error) ? (
+                    <p className="meta endpoint-hint">{endpointHintText(implemented)}</p>
+                  ) : null}
+                </>
+              );
+            })() : null}
             {plugin.error ? <div className="status error">{m.plugins_load_error({ error: plugin.error })}</div> : null}
           </div>
           <div className="row-actions">
@@ -545,23 +582,46 @@ function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
           </div>
         </article>
       ))}</div> : null}
-      {editor ? editor.plugin ? (
-        <EndpointEditor
-          title={m.edit_plugin_endpoints()}
-          target={editor.plugin.name}
-          description={m.plugins_advertised()}
-          initial={editor.plugin.advertisedEndpointTypes}
-          onCancel={() => setEditor(null)}
-          onSave={async (advertisedEndpointTypes) => {
-            const result = await api<{ plugins: AdminPlugin[] }>(
-              `/api/admin/providers/${encodeURIComponent(editor.plugin!.id!)}/advertised-endpoints`,
-              { method: "PUT", body: JSON.stringify({ advertisedEndpointTypes }) },
-            );
-            setPlugins(result.plugins);
-            onNotice(m.edit_saved());
-          }}
-        />
-      ) : <InstallPlugin onCancel={() => setEditor(null)} onResult={(result) => {
+      {editor ? editor.plugin ? (() => {
+        const plugin = editor.plugin;
+        const implemented = implementedEndpointTypes(plugin.capabilities);
+        return (
+          <EndpointEditor
+            title={m.edit_plugin_endpoints()}
+            target={plugin.name}
+            description={
+              <div className="endpoint-dialog-meta">
+                <div className="endpoint-line">
+                  <span>{m.plugins_advertised()}</span>
+                  <EndpointSourceBadge overridden={plugin.advertisedEndpointTypesOverridden} />
+                </div>
+                {implemented.length > 0 || (plugin.status === "active" && !plugin.error) ? (
+                  <span>{endpointHintText(implemented)}</span>
+                ) : null}
+              </div>
+            }
+            initial={plugin.advertisedEndpointTypes}
+            implementedTypes={implemented}
+            onCancel={() => setEditor(null)}
+            onSave={async (advertisedEndpointTypes) => {
+              const result = await api<{ plugins: AdminPlugin[] }>(
+                `/api/admin/providers/${encodeURIComponent(plugin.id!)}/advertised-endpoints`,
+                { method: "PUT", body: JSON.stringify({ advertisedEndpointTypes }) },
+              );
+              setPlugins(result.plugins);
+              onNotice(m.edit_saved());
+            }}
+            onReset={plugin.advertisedEndpointTypesOverridden ? async () => {
+              const result = await api<{ plugins: AdminPlugin[] }>(
+                `/api/admin/providers/${encodeURIComponent(plugin.id!)}/advertised-endpoints`,
+                { method: "DELETE" },
+              );
+              setPlugins(result.plugins);
+              onNotice(m.plugins_endpoints_reset_done());
+            } : undefined}
+          />
+        );
+      })() : <InstallPlugin onCancel={() => setEditor(null)} onResult={(result) => {
         setPlugins(result.plugins);
         if (result.log.status === "success") onNotice(result.log.message);
       }} /> : null}
@@ -634,7 +694,11 @@ function EndpointSummary({ types }: { types: PublicEndpointType[] }) {
   )) : <span className="meta">{m.edit_endpoints_empty()}</span>}</span>;
 }
 
-function EndpointFields({ types, onChange }: { types: PublicEndpointType[]; onChange: (types: PublicEndpointType[]) => void }) {
+function EndpointFields({ types, implementedTypes, onChange }: {
+  types: PublicEndpointType[];
+  implementedTypes?: PublicEndpointType[];
+  onChange: (types: PublicEndpointType[]) => void;
+}) {
   return (
     <fieldset className="endpoint-fieldset">
       <legend>{m.label_endpoints()}</legend>
@@ -645,7 +709,10 @@ function EndpointFields({ types, onChange }: { types: PublicEndpointType[]; onCh
               const checked = event.target.checked;
               onChange(PUBLIC_ENDPOINT_TYPES.filter((id) => id === type ? checked : types.includes(id)));
             }} />
-            {endpointLabel(type)}
+            <span>{endpointLabel(type)}</span>
+            {implementedTypes?.includes(type) ? (
+              <span className="endpoint-cap-tag">{m.plugins_endpoints_capability_tag()}</span>
+            ) : null}
           </label>
         ))}
       </div>
@@ -713,19 +780,31 @@ function InputModalityEditor({ title, target, initial, onCancel, onSave }: {
   );
 }
 
-function EndpointEditor({ title, target, description, initial, requireEndpoint, onCancel, onSave }: {
+function EndpointEditor({ title, target, description, initial, implementedTypes, requireEndpoint, onCancel, onSave, onReset }: {
   title: string;
   target: string;
-  description?: string;
+  description?: ReactNode;
   initial: PublicEndpointType[];
+  implementedTypes?: PublicEndpointType[];
   requireEndpoint?: boolean;
   onCancel: () => void;
   onSave: (types: PublicEndpointType[]) => Promise<void>;
+  onReset?: () => Promise<void>;
 }) {
   const [types, setTypes] = useState(initial);
   return (
-    <EditDialog title={title} target={target} description={description} submitLabel={m.action_save()} disabled={requireEndpoint && !types.length} errorLabel={m.error_update} onCancel={onCancel} onSave={() => onSave(types)}>
-      <EndpointFields types={types} onChange={setTypes} />
+    <EditDialog
+      title={title}
+      target={target}
+      description={description}
+      submitLabel={m.action_save()}
+      disabled={requireEndpoint && !types.length}
+      errorLabel={m.error_update}
+      extraAction={onReset ? { label: m.plugins_endpoints_reset(), onClick: onReset } : undefined}
+      onCancel={onCancel}
+      onSave={() => onSave(types)}
+    >
+      <EndpointFields types={types} implementedTypes={implementedTypes} onChange={setTypes} />
     </EditDialog>
   );
 }
