@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.1.0](https://github.com/ViateAI/viate/compare/v2.0.0...v2.1.0) (2026-12-21)
+
+
+### Features
+
+* add a portal API playground ([72e7e31](https://github.com/ViateAI/viate/commit/72e7e31a75abca591f516d34e55d9a5fb7a9c0e6))
+* cap in-flight requests per published connection ([924636c](https://github.com/ViateAI/viate/commit/924636c143da42682accfb5fd5e5fcf36e757167))
+* derive default plugin advertised endpoints from capabilities ([bb3fb1a](https://github.com/ViateAI/viate/commit/bb3fb1a626e89b3da1cd9515bdbc09b906027431))
+* filter admin requests by user and show ledger cost ([bff3077](https://github.com/ViateAI/viate/commit/bff3077e49a75e6391802350830be609bc5b1bd5))
+* **models:** declare model input capabilities ([cfb7ac4](https://github.com/ViateAI/viate/commit/cfb7ac4b2dc3f97a299b0743501f000117482a8d))
+* pass connection settings to provider plugins ([5786505](https://github.com/ViateAI/viate/commit/57865056837ab8501d4dbb61cd1207778b5c155c))
+* **plugins:** hot swap provider plugins without a restart ([acadc2e](https://github.com/ViateAI/viate/commit/acadc2ebd97d549e7f411ff9c1263dff07e1a1c4))
+* route model aliases to configured targets ([dc3c8b1](https://github.com/ViateAI/viate/commit/dc3c8b1381e6bf4ee1d292284b89f94361024f91))
+* separate request payload log retention ([4bf6f4c](https://github.com/ViateAI/viate/commit/4bf6f4c9ba62d45ea910cc5c0ddccc120c07c982))
+* **server:** expose model aliases as standalone models ([dd591d5](https://github.com/ViateAI/viate/commit/dd591d51d1f1f0dd8cf5dd068e4dd43d6a7224df))
+* share Portal and Admin Web sign-in ([28186d3](https://github.com/ViateAI/viate/commit/28186d35c19acf1a6acaa475867f00438a32e5b9))
+* support native Google Interactions passthrough ([d19ee32](https://github.com/ViateAI/viate/commit/d19ee32150926e8f79a8ea6446f6c5f021c23219))
+* **web:** show transient toasts and compact long cards ([5d21ab4](https://github.com/ViateAI/viate/commit/5d21ab49362f06ce27bad53c8cb3c189ffefff5c))
+* **web:** support multi-select bulk enable and disable for models ([f8129a0](https://github.com/ViateAI/viate/commit/f8129a0f8e0fed4ea301fdc1834dc58272d755d7))
+
+
+### Bug Fixes
+
+* allowlist session and Codex sticky routing headers ([f22bd4c](https://github.com/ViateAI/viate/commit/f22bd4cce15276bb6676cb237911536e17f9f347))
+* **channels:** allow deleting in-use channels with impact counts and inline errors ([e0b252d](https://github.com/ViateAI/viate/commit/e0b252db4568e0affbdc21298f1e9ae94f04a886))
+* discard stale admin request pages after a filter change ([956bc7c](https://github.com/ViateAI/viate/commit/956bc7ccfbfad9761dfda7fa3e349ac76d7ff2ec))
+* drop the no-user filter on admin requests ([c79881e](https://github.com/ViateAI/viate/commit/c79881efa745d4c9c076c1880718181da95c3f98))
+* record aborted attempts and log request wait phases ([3a0948c](https://github.com/ViateAI/viate/commit/3a0948c10770638d1f3993f2c99ab82445285dbc))
+* return 429 when a user hits the in-flight cap ([3f97da0](https://github.com/ViateAI/viate/commit/3f97da09f962395418b6539efec8ff3df04226ca))
+* **web:** fill the workspace on wide screens ([ac48c97](https://github.com/ViateAI/viate/commit/ac48c970646fe67353417f296fac3ca26bab909a))
+
 ## [2.0.0](https://github.com/ViateAI/viate/compare/v1.0.1...v2.0.0) (2026-11-23)
 
 
