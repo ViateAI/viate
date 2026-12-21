@@ -1,4 +1,10 @@
-export type PublicEndpointType = "openai" | "openai-response" | "openai-image" | "openai-audio" | "openai-video";
+export type PublicEndpointType =
+  | "openai"
+  | "openai-response"
+  | "openai-image"
+  | "openai-audio"
+  | "openai-video"
+  | "google-interactions";
 
 export type ModelInputModality = "text" | "image";
 
@@ -16,6 +22,7 @@ export type AdminPlugin = {
     | "embeddings"
     | "responses"
     | "responsesCompact"
+    | "interactions"
     | "imageGenerations"
     | "imageEdits"
     | "audioTranscriptions"

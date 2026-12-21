@@ -71,7 +71,15 @@ export function parseAnthropicUsage(frames: unknown[]): RequestUsage | null {
     }
     const nested = isRecord(frame.message) && isRecord(frame.message.usage) ? frame.message.usage : null;
     const usage = isRecord(frame.usage) ? frame.usage : nested;
-    if (!usage) {
+    if (
+      !usage ||
+      !(
+        "input_tokens" in usage ||
+        "output_tokens" in usage ||
+        "cache_read_input_tokens" in usage ||
+        "cache_creation_input_tokens" in usage
+      )
+    ) {
       continue;
     }
     found = true;
@@ -89,4 +97,38 @@ export function parseAnthropicUsage(frames: unknown[]): RequestUsage | null {
     cacheReadTokens,
     cacheWriteTokens,
   };
+}
+
+function hasGoogleInteractionsUsageKeys(usage: Record<string, unknown>): boolean {
+  return (
+    "total_input_tokens" in usage ||
+    "total_output_tokens" in usage ||
+    "total_thought_tokens" in usage ||
+    "total_cached_tokens" in usage ||
+    "total_tool_use_tokens" in usage
+  );
+}
+
+export function parseGoogleInteractionsUsage(frames: unknown[]): RequestUsage | null {
+  for (let i = frames.length - 1; i >= 0; i -= 1) {
+    const frame = frames[i];
+    if (!isRecord(frame)) {
+      continue;
+    }
+    const candidate = isRecord(frame.usage)
+      ? frame.usage
+      : isRecord(frame.interaction) && isRecord(frame.interaction.usage)
+        ? frame.interaction.usage
+        : null;
+    if (!candidate || !hasGoogleInteractionsUsageKeys(candidate)) {
+      continue;
+    }
+    return {
+      inputTokens: tokenCount(candidate.total_input_tokens),
+      outputTokens: tokenCount(candidate.total_output_tokens) + tokenCount(candidate.total_thought_tokens),
+      cacheReadTokens: tokenCount(candidate.total_cached_tokens),
+      cacheWriteTokens: 0,
+    };
+  }
+  return null;
 }

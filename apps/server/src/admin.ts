@@ -54,6 +54,7 @@ export type AdminPluginView = {
     | "embeddings"
     | "responses"
     | "responsesCompact"
+    | "interactions"
     | "imageGenerations"
     | "imageEdits"
     | "audioTranscriptions"
@@ -1061,6 +1062,7 @@ function toPluginViews(
     if (provider?.embeddings) capabilities.push("embeddings");
     if (provider?.responses) capabilities.push("responses");
     if (provider?.responsesCompact) capabilities.push("responsesCompact");
+    if (provider?.interactions) capabilities.push("interactions");
     if (provider?.imageGenerations) capabilities.push("imageGenerations");
     if (provider?.imageEdits) capabilities.push("imageEdits");
     if (provider?.audioTranscriptions) capabilities.push("audioTranscriptions");
@@ -1317,6 +1319,7 @@ const REQUEST_ENDPOINTS: Record<string, true> = {
   embeddings: true,
   responses: true,
   "responses.compact": true,
+  interactions: true,
   "images.generations": true,
   "images.edits": true,
   "audio.transcriptions": true,

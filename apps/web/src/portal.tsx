@@ -37,6 +37,7 @@ const ENDPOINT_ORDER: PortalEndpointType[] = [
   "openai-image",
   "openai-audio",
   "openai-video",
+  "google-interactions",
 ];
 
 function endpointLabel(endpoint: PortalEndpointType): string {
@@ -44,7 +45,8 @@ function endpointLabel(endpoint: PortalEndpointType): string {
   if (endpoint === "openai-response") return m.endpoint_responses();
   if (endpoint === "openai-image") return m.endpoint_image();
   if (endpoint === "openai-audio") return m.endpoint_audio();
-  return m.endpoint_video();
+  if (endpoint === "openai-video") return m.endpoint_video();
+  return m.endpoint_google_interactions();
 }
 
 function inputModalityLabel(modality: ModelInputModality): string {
@@ -1002,6 +1004,18 @@ function exampleText(endpoint: PortalEndpointType, origin: string, model: string
       `${origin}/v1/audio/speech`,
       auth,
       body({ model, input: "Hello", voice: "alloy" }),
+    );
+  }
+  if (endpoint === "google-interactions") {
+    return requestExample(
+      "POST",
+      `${origin}/v1beta/interactions:createPerUserQuota`,
+      auth,
+      body({
+        model,
+        store: false,
+        input: [{ type: "user_input", content: [{ type: "text", text: "Hello" }] }],
+      }),
     );
   }
   return `${requestExample(

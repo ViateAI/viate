@@ -66,6 +66,7 @@ type Capability =
   | "embeddings"
   | "responses"
   | "responsesCompact"
+  | "interactions"
   | "imageGenerations"
   | "imageEdits"
   | "audioTranscriptions"
@@ -94,17 +95,27 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
     new Map(options.providers.map((provider) => [provider.id, provider]));
 
   app.addHook("onRequest", async (request, reply) => {
+    const routeUrl = request.routeOptions.url;
     const path = request.url.split("?")[0] ?? request.url;
-    if (!path.startsWith("/v1/")) {
+    const interactionsRoute =
+      (routeUrl !== undefined && GOOGLE_INTERACTIONS_ROUTES.has(routeUrl)) ||
+      isGoogleInteractionsPath(path);
+    const v1Route =
+      (routeUrl !== undefined && routeUrl.startsWith("/v1/")) ||
+      path.startsWith("/v1/");
+    if (!v1Route && !interactionsRoute) {
       return;
     }
     const clock = attachRequestClock(reply);
     (request as AuthenticatedRequest).viateV1 = { clock };
-    const apiKey = options.authenticateClient?.(clientSecretFrom(request)) ?? null;
+    const apiKey =
+      options.authenticateClient?.(clientSecretFrom(request, { allowGoogleApiKey: interactionsRoute })) ?? null;
     if (!apiKey) {
+      clock.detach();
       return viateError(reply, 401, "invalid api key");
     }
     if (!apiKey.userId) {
+      clock.detach();
       return viateError(reply, 403, "api key is not bound to a user");
     }
     bindResolvedApiKey(request, reply, apiKey);
@@ -124,6 +135,13 @@ export async function registerChatRoute(app: FastifyInstance, options: ChatRoute
   );
   app.post("/v1/responses/compact", (request, reply) =>
     dispatch(request, reply, "responsesCompact", options, providers),
+  );
+  app.post("/v1beta/interactions", (request, reply) =>
+    dispatch(request, reply, "interactions", options, providers),
+  );
+  // Escape literal ":" in find-my-way so only the exact ":createPerUserQuota" action matches.
+  app.post("/v1beta/interactions::createPerUserQuota", (request, reply) =>
+    dispatch(request, reply, "interactions", options, providers),
   );
   app.post("/v1/images/generations", (request, reply) =>
     dispatch(request, reply, "imageGenerations", options, providers),
@@ -177,6 +195,10 @@ async function dispatch(
   options: ChatRouteOptions,
   providers: Map<string, ProviderHandler>,
 ): Promise<FastifyReply | undefined> {
+  const apiKey = requireBoundApiKey(request, reply);
+  if (!apiKey) {
+    return;
+  }
   const clock = requestClock(request, reply);
   const clientAbort = clock.clientAbort;
   const coreTimeout = AbortSignal.timeout(CORE_TIMEOUT_MS);
@@ -186,8 +208,7 @@ async function dispatch(
   const startedAt = clock.receivedAt;
   const requestId = randomUUID();
   const trace = createDispatchPhaseTrace();
-  const apiKey = (request as AuthenticatedRequest).viateV1?.apiKey ?? null;
-  const billUserId = apiKey?.userId ?? null;
+  const billUserId = apiKey.userId;
   let admitted = false;
   let billRequestId: string | null = null;
   let billedRates: ModelPriceRate | null = null;
@@ -540,8 +561,11 @@ function isVideoSubmit(capability: Capability): boolean {
 }
 
 function userBalance(request: FastifyRequest, reply: FastifyReply, options: ChatRouteOptions): FastifyReply {
-  const userId = (request as AuthenticatedRequest).viateV1?.apiKey?.userId;
-  const user = userId ? options.store?.getUser(userId) ?? null : null;
+  const apiKey = requireBoundApiKey(request, reply);
+  if (!apiKey) {
+    return reply;
+  }
+  const user = options.store?.getUser(apiKey.userId!) ?? null;
   if (!user) {
     return viateError(reply, 404, "user not found");
   }
@@ -557,8 +581,11 @@ async function pollVideo(
   options: ChatRouteOptions,
   providers: Map<string, ProviderHandler>,
 ): Promise<FastifyReply | undefined> {
+  const apiKey = requireBoundApiKey(request, reply);
+  if (!apiKey) {
+    return;
+  }
   const startedAt = Date.now();
-  const apiKey = (request as AuthenticatedRequest).viateV1?.apiKey ?? null;
   const job = options.store?.getVideoRequest(request.params.requestId) ?? null;
   if (!job) {
     return viateError(reply, 404, "unknown video request");
@@ -682,11 +709,46 @@ function recordVideoResult(
   });
 }
 
-function clientSecretFrom(request: FastifyRequest): string | undefined {
+const GOOGLE_INTERACTIONS_ROUTES = new Set([
+  "/v1beta/interactions",
+  "/v1beta/interactions::createPerUserQuota",
+]);
+
+function isGoogleInteractionsPath(path: string): boolean {
+  return path === "/v1beta/interactions" || path === "/v1beta/interactions:createPerUserQuota";
+}
+
+function requireBoundApiKey(request: FastifyRequest, reply: FastifyReply): StoredApiKey | null {
+  const state = (request as AuthenticatedRequest).viateV1;
+  const apiKey = state?.apiKey ?? null;
+  if (!apiKey) {
+    state?.clock.detach();
+    viateError(reply, 401, "invalid api key");
+    return null;
+  }
+  if (!apiKey.userId) {
+    state?.clock.detach();
+    viateError(reply, 403, "api key is not bound to a user");
+    return null;
+  }
+  return apiKey;
+}
+
+function clientSecretFrom(
+  request: FastifyRequest,
+  options?: { allowGoogleApiKey?: boolean },
+): string | undefined {
   const header = request.headers["x-api-key"];
   const xApiKey = Array.isArray(header) ? header[0] : header;
   if (xApiKey?.trim()) {
     return xApiKey.trim();
+  }
+  if (options?.allowGoogleApiKey) {
+    const googHeader = request.headers["x-goog-api-key"];
+    const googApiKey = Array.isArray(googHeader) ? googHeader[0] : googHeader;
+    if (googApiKey?.trim()) {
+      return googApiKey.trim();
+    }
   }
   const authorization = request.headers.authorization;
   const value = Array.isArray(authorization) ? authorization[0] : authorization;

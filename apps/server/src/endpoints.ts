@@ -4,6 +4,7 @@ export const VIATE_PUBLIC_ENDPOINT_TYPES = [
   "openai-image",
   "openai-audio",
   "openai-video",
+  "google-interactions",
 ] as const;
 
 export type ProxyEndpointType = (typeof VIATE_PUBLIC_ENDPOINT_TYPES)[number];
@@ -16,6 +17,7 @@ const ENDPOINT_TYPE_BY_ID: Record<string, ProxyEndpointType> = {
   "openai-image": "openai-image",
   "openai-audio": "openai-audio",
   "openai-video": "openai-video",
+  "google-interactions": "google-interactions",
 };
 
 export function filterPublicEndpointTypes(values: unknown): ProxyEndpointType[] {

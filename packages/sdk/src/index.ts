@@ -3,7 +3,12 @@ export type PluginId = string;
 export type { Model, ModelInputModality, ModelList } from "./models.js";
 export { MODEL_INPUT_MODALITIES, modelList, normalizeInputModalities, toModelList } from "./models.js";
 export type { RequestUsage, UsageParser } from "./usage.js";
-export { parseAnthropicUsage, parseOpenAIChatUsage, parseOpenAIResponsesUsage } from "./usage.js";
+export {
+  parseAnthropicUsage,
+  parseGoogleInteractionsUsage,
+  parseOpenAIChatUsage,
+  parseOpenAIResponsesUsage,
+} from "./usage.js";
 import type { ModelList } from "./models.js";
 import type { UsageParser } from "./usage.js";
 
@@ -166,6 +171,10 @@ export type ResponsesCompact = {
   responsesCompact(request: JsonPostRequest, connection: ProviderConnection): Promise<HttpExchange>;
 };
 
+export type Interactions = {
+  interactions(request: JsonPostRequest, connection: ProviderConnection): Promise<HttpExchange>;
+};
+
 export type ImageGenerations = {
   imageGenerations(request: JsonPostRequest, connection: ProviderConnection): Promise<HttpExchange>;
 };
@@ -255,6 +264,7 @@ export type ProviderHandler = {
     Embeddings &
     Responses &
     ResponsesCompact &
+    Interactions &
     ImageGenerations &
     ImageEdits &
     AudioTranscriptions &

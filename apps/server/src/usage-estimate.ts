@@ -16,6 +16,12 @@ export function estimateOutputHoldTokens(body: unknown): number {
       return Math.min(value, OUTPUT_HOLD_CAP);
     }
   }
+  if (isRecord(body.generation_config)) {
+    const value = body.generation_config.max_output_tokens;
+    if (typeof value === "number" && Number.isInteger(value) && value > 0) {
+      return Math.min(value, OUTPUT_HOLD_CAP);
+    }
+  }
   return OUTPUT_HOLD_DEFAULT;
 }
 
@@ -47,6 +53,7 @@ function extractInputTexts(body: unknown): string[] {
     texts.push(body.prompt);
   }
   texts.push(...textsFromParts(body.system));
+  texts.push(...textsFromParts(body.system_instruction));
   texts.push(...textsFromInput(body.input));
   if (Array.isArray(body.messages)) {
     for (const message of body.messages) {
@@ -82,6 +89,15 @@ function textsFromInput(value: unknown): string[] {
     }
     if ("content" in item) {
       texts.push(...textsFromContent(item.content));
+    }
+    if ("summary" in item) {
+      texts.push(...textsFromContent(item.summary));
+    }
+    if ("result" in item) {
+      texts.push(...textsFromStructuredValue(item.result));
+    }
+    if ("arguments" in item) {
+      texts.push(...textsFromStructuredValue(item.arguments));
     }
   }
   return texts;
@@ -184,7 +200,51 @@ function outputTextsFromValue(value: unknown): string[] {
   if (Array.isArray(value.content)) {
     texts.push(...textsFromContent(value.content));
   }
+  if (value.event_type === "step.delta" && isRecord(value.delta)) {
+    if (typeof value.delta.text === "string" && value.delta.text) {
+      texts.push(value.delta.text);
+    }
+    if ("content" in value.delta) {
+      texts.push(...textsFromContent(value.delta.content));
+    }
+    if ("arguments" in value.delta) {
+      texts.push(...textsFromStructuredValue(value.delta.arguments));
+    }
+  }
+  if (Array.isArray(value.steps)) {
+    for (const step of value.steps) {
+      if (!isRecord(step)) {
+        continue;
+      }
+      if (step.type === "model_output" && "content" in step) {
+        texts.push(...textsFromContent(step.content));
+      } else if (step.type === "thought" && "summary" in step) {
+        texts.push(...textsFromContent(step.summary));
+      } else if (step.type === "function_call" && "arguments" in step) {
+        texts.push(...textsFromStructuredValue(step.arguments));
+      }
+    }
+  }
   return texts;
+}
+
+function textsFromStructuredValue(value: unknown): string[] {
+  if (typeof value === "string") {
+    return value ? [value] : [];
+  }
+  const fromParts = textsFromParts(value);
+  if (fromParts.length > 0) {
+    return fromParts;
+  }
+  if (value && typeof value === "object") {
+    try {
+      const serialized = JSON.stringify(value);
+      return serialized ? [serialized] : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 function isTextPart(value: unknown): value is { text: string } {

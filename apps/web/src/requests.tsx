@@ -121,6 +121,7 @@ const ENDPOINTS = [
   "embeddings",
   "responses",
   "responses.compact",
+  "interactions",
   "images.generations",
   "images.edits",
   "audio.transcriptions",

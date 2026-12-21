@@ -61,7 +61,14 @@ function logActionLabel(action: string): string {
   return action;
 }
 
-const PUBLIC_ENDPOINT_TYPES: PublicEndpointType[] = ["openai", "openai-response", "openai-image", "openai-audio", "openai-video"];
+const PUBLIC_ENDPOINT_TYPES: PublicEndpointType[] = [
+  "openai",
+  "openai-response",
+  "openai-image",
+  "openai-audio",
+  "openai-video",
+  "google-interactions",
+];
 const INPUT_MODALITIES: ModelInputModality[] = ["text", "image"];
 
 function endpointLabel(type: PublicEndpointType): string {
@@ -69,7 +76,8 @@ function endpointLabel(type: PublicEndpointType): string {
   if (type === "openai-response") return m.endpoint_responses();
   if (type === "openai-image") return m.endpoint_images();
   if (type === "openai-audio") return m.endpoint_audio();
-  return m.endpoint_video();
+  if (type === "openai-video") return m.endpoint_video();
+  return m.endpoint_google_interactions();
 }
 
 function inputModalityLabel(modality: ModelInputModality): string {

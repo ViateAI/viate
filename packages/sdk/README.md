@@ -52,10 +52,10 @@ Runtime exports:
 
 - `definePlugin`
 - `modelList`, `toModelList`
-- `parseOpenAIChatUsage`, `parseOpenAIResponsesUsage`, `parseAnthropicUsage`
+- `parseOpenAIChatUsage`, `parseOpenAIResponsesUsage`, `parseAnthropicUsage`, `parseGoogleInteractionsUsage`
 - `pickAllowedHeaders`, `INBOUND_HEADER_ALLOWLIST`, `OUTBOUND_HEADER_ALLOWLIST`
 - `createPluginLogger`, `silentPluginLogger`
 
-`ProviderHandler` carries the capabilities: chat, embeddings, responses, images, audio, video, `listModels`, `keepalive`, `subscription`, and the credential and OAuth hooks. Argument and result types ship from the same entry.
+`ProviderHandler` carries the capabilities: chat, embeddings, responses, interactions, images, audio, video, `listModels`, `keepalive`, `subscription`, and the credential and OAuth hooks. Argument and result types ship from the same entry.
 
 MIT. See [LICENSE](LICENSE). Source is [packages/sdk](https://github.com/ViateAI/viate/tree/main/packages/sdk) in [ViateAI/viate](https://github.com/ViateAI/viate).

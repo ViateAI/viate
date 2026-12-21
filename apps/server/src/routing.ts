@@ -23,6 +23,7 @@ export type RoutedCapability =
   | "embeddings"
   | "responses"
   | "responsesCompact"
+  | "interactions"
   | "imageGenerations"
   | "imageEdits"
   | "audioTranscriptions"
@@ -507,9 +508,15 @@ function normalizeTurns(body: unknown): Array<{ role?: string; content?: unknown
     return [{ role: "user", content: record.input }];
   }
   if (Array.isArray(record.input) && record.input.length > 0) {
-    return record.input.map((item) =>
-      typeof item === "string" ? { role: "user", content: item } : (item as { role?: string; content?: unknown }),
-    );
+    return record.input.map((item) => {
+      if (typeof item === "string") {
+        return { role: "user", content: item };
+      }
+      if (item && typeof item === "object" && "type" in item && item.type === "user_input") {
+        return { role: "user", content: (item as { content?: unknown }).content };
+      }
+      return item as { role?: string; content?: unknown };
+    });
   }
   return null;
 }

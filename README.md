@@ -106,6 +106,13 @@ EPay top-up is documented in `docs/payments.md`. Leaving every `VIATE_EPAY_*` va
 | `GET` | `/v1/videos/:requestId` |
 | `GET` | `/v1/user/balance` |
 
+Google Interactions native routes:
+
+| Method | Path |
+| --- | --- |
+| `POST` | `/v1beta/interactions` |
+| `POST` | `/v1beta/interactions:createPerUserQuota` |
+
 `GET /v1/user/balance` returns the key owner's spendable USD balance as `balanceUsd`, for example `{ "balanceUsd": "10.50" }`. It does not start a request or charge.
 
 OAuth and OpenID Connect endpoints:
@@ -171,11 +178,11 @@ A provider method that is not implemented returns 404 `capability not supported`
 
 Streaming `POST /v1/chat/completions` is forwarded with `stream_options.include_usage` set, so a completed stream can be billed. Other fields already in `stream_options` are kept.
 
-Admission reserves estimated input (UTF-8 bytes of extractable request text, divided by 4 and rounded up), an output allowance (the first positive `max_completion_tokens`, `max_tokens`, or `max_output_tokens`, capped at 4096, otherwise 256), and the per-request price, multiplied by the channel ratio. That reserve is not spendable. Settlement uses usage from the plugin parser or, when the plugin set none, the host OpenAI chat, OpenAI responses, and Anthropic parsers, in that order. A completed response or a client abort with no parsed usage is charged from the text estimate. Unused reserve is returned. Cost above the reserve can make the balance negative. No parsed usage and no extractable text means no token charge. A restart returns unsettled reserves and clears in-flight counts.
+Admission reserves estimated input (UTF-8 bytes of extractable request text, divided by 4 and rounded up), an output allowance (the first positive `max_completion_tokens`, `max_tokens`, `max_output_tokens`, or `generation_config.max_output_tokens`, capped at 4096, otherwise 256), and the per-request price, multiplied by the channel ratio. That reserve is not spendable. Settlement uses usage from the plugin parser or, when the plugin set none, the host OpenAI chat, OpenAI responses, Anthropic, and Google Interactions parsers, in that order. A completed response or a client abort with no parsed usage is charged from the text estimate. Unused reserve is returned. Cost above the reserve can make the balance negative. No parsed usage and no extractable text means no token charge. A restart returns unsettled reserves and clears in-flight counts.
 
 Video is an xAI-shaped async job, not OpenAI Sora. Submit on the three `POST` routes. A JSON success body with `request_id` is stored with the connection that served it. `GET /v1/videos/:requestId` polls that same connection with `{ "request_id": "<id>" }`.
 
-Advertised endpoint types label `GET /v1/models`. They do not close request routes. Known types are `openai`, `openai-response`, `openai-image`, `openai-audio`, and `openai-video`. The default advertisement is `openai` and `openai-response`.
+Advertised endpoint types label `GET /v1/models`. They do not close request routes. Known types are `openai`, `openai-response`, `openai-image`, `openai-audio`, `openai-video`, and `google-interactions`. The default advertisement is `openai` and `openai-response`.
 
 Each `GET /v1/models` entry includes `input_modalities`, a non-empty list in canonical order containing `text` and optionally `image`. The field is additive. Plugins can report modalities with `modelList` / `toModelList` in `@viateai/sdk`; `toModelList` reads upstream `input_modalities`, `architecture.input_modalities`, and `modalities.input`. Models without a declaration are listed as `["text"]`, and aliases inherit their target model's capabilities. `GET /api/admin/published-models` returns `inputModalities` and `inputModalitiesOverridden` per model. `PUT /api/admin/published-models/<modelId>/input-modalities` with `{ "inputModalities": [...] }` stores an override that survives connection resync, and `DELETE` on the same path clears it back to the plugin declaration or `["text"]`. Custom connection models accept `inputModalities` on `POST /api/admin/connections/<id>/models`. `GET /api/portal/channels` returns `inputModalities` on each model.
 
@@ -185,7 +192,7 @@ A model alias maps one exact client `model` string onto another. `GET /api/admin
 
 ## Authentication
 
-`/v1` accepts `Authorization: Bearer <key>` or `x-api-key`. Web sessions do not authenticate `/v1` or change the Key's owner. A missing key, an unknown key, or a data directory with no client keys returns 401 `invalid api key`.
+`/v1` accepts `Authorization: Bearer <key>` or `x-api-key`. Google Interactions routes (`/v1beta/interactions` and `/v1beta/interactions:createPerUserQuota`) additionally accept `x-goog-api-key`. Web sessions do not authenticate `/v1` or Interactions routes, or change the Key's owner. A missing key, an unknown key, or a data directory with no client keys returns 401 `invalid api key`.
 
 `GET /api/portal/playground/models?keyId=` and `POST /api/portal/playground/chat/completions` use the portal session, same-origin check, and `X-Viate-Csrf` on the post. `keyId` must belong to the signed-in user; any other id is 404 `api key not found`. The chat route drops every field except `model` and `messages`, forces `stream: false`, and runs that body through the same `/v1/chat/completions` dispatch, including channel rules, prices, admission, settlement, and request logs. On `/portal/playground`, a successful response clears only the unedited submitted draft; failed responses and edits made while waiting leave the message field intact.
 

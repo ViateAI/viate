@@ -1,5 +1,6 @@
 import {
   parseAnthropicUsage,
+  parseGoogleInteractionsUsage,
   parseOpenAIChatUsage,
   parseOpenAIResponsesUsage,
   type HttpExchange,
@@ -231,7 +232,8 @@ async function consumeTap(
     usage =
       parseOpenAIChatUsage(parsedFrames) ??
       parseOpenAIResponsesUsage(parsedFrames) ??
-      parseAnthropicUsage(parsedFrames);
+      parseAnthropicUsage(parsedFrames) ??
+      parseGoogleInteractionsUsage(parsedFrames);
   }
   let responseBody: unknown = text;
   if (!sse) {
@@ -308,6 +310,15 @@ function hasUsageInfo(frame: unknown): boolean {
     !Array.isArray(record.message) &&
     (record.message as Record<string, unknown>).usage &&
     typeof (record.message as Record<string, unknown>).usage === "object"
+  ) {
+    return true;
+  }
+  if (
+    record.interaction &&
+    typeof record.interaction === "object" &&
+    !Array.isArray(record.interaction) &&
+    (record.interaction as Record<string, unknown>).usage &&
+    typeof (record.interaction as Record<string, unknown>).usage === "object"
   ) {
     return true;
   }

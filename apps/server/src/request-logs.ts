@@ -59,6 +59,7 @@ export function endpointForCapability(
     | "embeddings"
     | "responses"
     | "responsesCompact"
+    | "interactions"
     | "imageGenerations"
     | "imageEdits"
     | "audioTranscriptions"
@@ -75,6 +76,9 @@ export function endpointForCapability(
   }
   if (capability === "responsesCompact") {
     return "responses.compact";
+  }
+  if (capability === "interactions") {
+    return "interactions";
   }
   if (capability === "imageGenerations") {
     return "images.generations";
