@@ -212,6 +212,8 @@ export type ChannelView = {
   name: string;
   ratio: string;
   rule: ChannelRule;
+  userCount: number;
+  keyCount: number;
 };
 
 export type PortalEndpointType = PublicEndpointType;

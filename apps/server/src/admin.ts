@@ -867,7 +867,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
   });
 
   app.get("/api/admin/channels", async () => {
-    return { channels: options.store.listChannels().map((channel) => options.store.channelView(channel)) };
+    return { channels: options.store.listChannelViews() };
   });
 
   app.post("/api/admin/channels", async (request, reply) => {
@@ -881,7 +881,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
         ratio: body.ratio,
         rule: parseChannelRule(body.rule),
       });
-      return { channel: options.store.channelView(channel) };
+      return { channel: options.store.channelUsageView(channel) };
     } catch (error) {
       return sendStoreError(reply, error);
     }
@@ -899,7 +899,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
         ratio: body.ratio,
         rule: parseChannelRule(body.rule),
       });
-      return { channel: options.store.channelView(channel) };
+      return { channel: options.store.channelUsageView(channel) };
     } catch (error) {
       return sendStoreError(reply, error);
     }

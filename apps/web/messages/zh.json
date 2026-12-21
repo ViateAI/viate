@@ -473,8 +473,12 @@
 
   "channels_create": "创建渠道",
   "channels_deleted": "渠道已删除。",
-  "channels_delete_body": "此渠道上的密钥将不能再使用它。",
+  "channels_delete_body": "此渠道当前没有任何客户授权或关联密钥，删除不会影响现有客户与密钥。",
+  "channels_delete_body_in_use": "此渠道当前有 {users}、{keys}。确认删除后，将自动收回这些客户的渠道授权，绑定此渠道的密钥将立即不可用（密钥记录与历史用量会保留，以便审计与手动吊销）。",
   "channels_delete_title": "删除 {name}？",
+  "channels_error_not_found": "此渠道已不存在，可能已被删除。请关闭弹窗后刷新列表。",
+  "channels_error_delete": "删除失败：{reason}",
+  "channels_error_delete_network": "删除失败，请检查网络或服务状态后重试。",
   "channels_edit": "编辑渠道",
   "channels_empty": "还没有渠道。",
   "channels_filter_keeps": "只筛选此列表。渠道仍保留所有已选模型。",
@@ -500,6 +504,8 @@
   "channels_rule_chat": "仅对话路由",
   "channels_rule_match": "匹配",
   "count_rule_models": "{count: number} 个模型",
+  "count_channel_users": "{count: number} 个客户授权",
+  "count_channel_keys": "{count: number} 个关联密钥",
 
   "users_access_hint": "此客户只能为勾选的渠道创建密钥。新客户默认没有任何渠道。之后加入渠道的模型无需再逐个客户修改。",
   "users_access_none": "此客户没有渠道。",

@@ -1451,17 +1451,21 @@ export class AdminStore {
   }
 
   deleteChannel(id: string): void {
-    this.requireChannel(id);
-    const keys = this.db.prepare("SELECT 1 AS ok FROM api_keys WHERE channel_id = ? LIMIT 1").get(id) as
-      | { ok: number }
-      | undefined;
-    const grants = this.db.prepare("SELECT 1 AS ok FROM user_channels WHERE channel_id = ? LIMIT 1").get(id) as
-      | { ok: number }
-      | undefined;
-    if (keys || grants) {
-      throw Object.assign(new Error("channel in use"), { statusCode: 409 });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const exists = this.db.prepare("SELECT id FROM channels WHERE id = ?").get(id) as { id: string } | undefined;
+      if (!exists) {
+        throw Object.assign(new Error("channel not found"), { statusCode: 404 });
+      }
+      // Keep api_keys rows and their non-null channel_id so bound keys fail closed (403)
+      // instead of falling through to the unbound full-catalog 1x path.
+      this.db.prepare("DELETE FROM user_channels WHERE channel_id = ?").run(id);
+      this.db.prepare("DELETE FROM channels WHERE id = ?").run(id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
-    this.db.prepare("DELETE FROM channels WHERE id = ?").run(id);
   }
 
   private freezeLegacyChannelRules(): void {
@@ -1515,6 +1519,56 @@ export class AdminStore {
       name: channel.name,
       ratio: formatChannelRatio(channel.ratioNumerator, channel.ratioDenominator),
       rule: channel.rule,
+    };
+  }
+
+  listChannelViews(): Array<{
+    id: string;
+    name: string;
+    ratio: string;
+    rule: ChannelModelRule;
+    userCount: number;
+    keyCount: number;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT c.*,
+                COALESCE(uc.user_count, 0) AS user_count,
+                COALESCE(ak.key_count, 0) AS key_count
+         FROM channels c
+         LEFT JOIN (SELECT channel_id, COUNT(*) AS user_count FROM user_channels GROUP BY channel_id) uc
+           ON uc.channel_id = c.id
+         LEFT JOIN (SELECT channel_id, COUNT(*) AS key_count FROM api_keys WHERE channel_id IS NOT NULL GROUP BY channel_id) ak
+           ON ak.channel_id = c.id
+         ORDER BY c.id`,
+      )
+      .all() as Array<ChannelRow & { user_count: number | bigint; key_count: number | bigint }>;
+    return rows.map((row) => ({
+      ...this.channelView(toChannel(row)),
+      userCount: numberFrom(row.user_count),
+      keyCount: numberFrom(row.key_count),
+    }));
+  }
+
+  channelUsageView(channel: Channel): {
+    id: string;
+    name: string;
+    ratio: string;
+    rule: ChannelModelRule;
+    userCount: number;
+    keyCount: number;
+  } {
+    const counts = this.db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM user_channels WHERE channel_id = ?) AS user_count,
+           (SELECT COUNT(*) FROM api_keys WHERE channel_id = ?) AS key_count`,
+      )
+      .get(channel.id, channel.id) as { user_count: number | bigint; key_count: number | bigint };
+    return {
+      ...this.channelView(channel),
+      userCount: numberFrom(counts.user_count),
+      keyCount: numberFrom(counts.key_count),
     };
   }
 
