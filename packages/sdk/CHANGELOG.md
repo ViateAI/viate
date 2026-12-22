@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.1.0](https://github.com/ViateAI/viate/compare/sdk-v2.0.0...sdk-v2.1.0) (2026-12-21)
+
+
+### Features
+
+* **models:** declare model input capabilities ([cfb7ac4](https://github.com/ViateAI/viate/commit/cfb7ac4b2dc3f97a299b0743501f000117482a8d))
+* pass connection settings to provider plugins ([5786505](https://github.com/ViateAI/viate/commit/57865056837ab8501d4dbb61cd1207778b5c155c))
+* support native Google Interactions passthrough ([d19ee32](https://github.com/ViateAI/viate/commit/d19ee32150926e8f79a8ea6446f6c5f021c23219))
+
+
+### Bug Fixes
+
+* allowlist session and Codex sticky routing headers ([f22bd4c](https://github.com/ViateAI/viate/commit/f22bd4cce15276bb6676cb237911536e17f9f347))
+
 ## [2.0.0](https://github.com/ViateAI/viate/compare/sdk-v1.0.1...sdk-v2.0.0) (2026-11-23)
 
 
