@@ -256,9 +256,15 @@ Have the customer verify their own Portal login and take control of the password
 
 ## Plugins
 
-Do not install plugins you do not trust. Plugins execute in-process as trusted code. Install uses `ignore-scripts=true`. That does not make an untrusted plugin safe.
+Do not install plugins you do not trust. Plugins execute in-process as trusted code. Dependency installs (`pnpm install`, `add`, `update`, `remove`, `pack`) always run with `ignore-scripts=true` so third-party dependency lifecycle hooks never execute. That does not make an untrusted plugin safe.
 
-A plugin `package.json` needs `viate.entry`. Also set `viate.id`:
+Plugins can be installed from a Git repository URL, a tarball, a local directory, or an npm package:
+
+- **Git repositories**: public HTTPS URLs (`https://github.com/owner/repo`, `https://gitlab.com/group/repo`, `https://bitbucket.org/owner/repo`, or any `http(s)://.../repo.git`), explicit Git protocols (`git+https://`, `git+http://`, `git+ssh://`, `git+file://`, `git://`, `ssh://`), hosting shorthands (`github:owner/repo`, `gitlab:group/repo`, `bitbucket:owner/repo`), SCP-style SSH (`git@host:owner/repo.git` on hosts with SSH keys), and local Git repositories. Append optional `#<ref>` (branch, tag, or commit SHA), `#path:<subdir>`, or `#<ref>&path:<subdir>`.
+- **On-demand source builds**: if a Git repository already contains its `viate.entry` file, the installer packs and installs it without running any scripts. If `viate.entry` is missing (such as a TypeScript source repo without committed `dist/`), the installer installs build dependencies with `ignore-scripts=true` in a temporary directory, runs only the plugin's own build script (`build`, falling back to `prepack`, then `prepare`), verifies the entry file exists inside the package, packs it into the new generation's `.packed/` directory, and deletes the temporary directory.
+- **Updates and credentials**: `update <name>` on a Git-installed plugin re-fetches the recorded branch (or default branch), rebuilds if needed, and hot-swaps even when `package.json` `version` did not change. One-time credentials embedded in an HTTPS URL are used only for that clone and are stripped from stored state, logs, and errors; Viate does not persist Git tokens or pass through `GH_TOKEN`/`GITHUB_TOKEN`/`GIT_TOKEN`/`GIT_ASKPASS`.
+
+A plugin `package.json` needs `viate.entry` pointing to a relative file inside the package. Also set `viate.id`:
 
 ```json
 {
@@ -271,7 +277,7 @@ A plugin `package.json` needs `viate.entry`. Also set `viate.id`:
 }
 ```
 
-Install rejects a package with no `viate.entry`. The entry must export `definePlugin({ id, register })` from `@viateai/sdk` as the default export, the named `plugin` export, or the module itself. `register` must call `ctx.registerProvider` once. The provider `id` must equal the plugin `id`. A duplicate plugin id fails to load. Log through `ctx.log`.
+Install rejects a package with a missing or out-of-package `viate.entry` file. The entry must export `definePlugin({ id, register })` from `@viateai/sdk` as the default export, the named `plugin` export, or the module itself. `register` must call `ctx.registerProvider` once. The provider `id` must equal the plugin `id`. A duplicate plugin id fails to load. Log through `ctx.log`.
 
 `@viateai/sdk` is the host SDK. The installer removes it from the plugin dependency set so pnpm does not install a second copy.
 
@@ -285,7 +291,7 @@ Loading from a fresh directory per commit is deliberate: Node caches ES modules 
 
 ## CLI
 
-Subcommands are `plugin list`, `plugin add <source>`, `plugin remove <name>`, and `plugin update <name>`. `--data-dir <path>` (or `--data-dir=<path>`) overrides the data directory for that invocation. `<source>` is passed to `pnpm add`. `<name>` is the installed package name and must not start with `-`.
+Subcommands are `plugin list`, `plugin add <source>`, `plugin remove <name>`, and `plugin update <name>`. `--data-dir <path>` (or `--data-dir=<path>`) overrides the data directory for that invocation. `<source>` may be a Git repository URL/shorthand, a local path, a tarball, or an npm package. `<name>` is the installed package name and must not start with `-`.
 
 From a checkout, `pnpm viate` runs the built CLI. Build once, then:
 

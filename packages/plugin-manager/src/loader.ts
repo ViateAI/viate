@@ -6,7 +6,7 @@ import {
   type ProviderHandler,
   type ViatePlugin,
 } from "@viateai/sdk";
-import { loadManifest, resolveEntryUrl } from "./manifest.js";
+import { assertValidPluginEntry, loadManifest, resolveEntryUrl } from "./manifest.js";
 import { PluginManager } from "./manager.js";
 import { generationDir } from "./paths.js";
 import { registerHostSdk } from "./host-sdk.js";
@@ -71,6 +71,7 @@ export async function loadGeneration(
       if (!manifest.entry) {
         throw new Error(`missing viate.entry in ${record.name}`);
       }
+      await assertValidPluginEntry(packageDir, manifest.entry);
       // Entry path comes from the installed plugin package at runtime.
       const imported: unknown = await import(resolveEntryUrl(packageDir, manifest.entry));
       const plugin = unwrapPlugin(imported, record.name);

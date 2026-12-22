@@ -1,9 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { copyDir, pathExists, writeReadyMarker } from "./fs.js";
+import {
+  buildAndPackGitPlugin,
+  cleanupStaleGitBuilds,
+  gitBuildPrefix,
+  prunePackedTarballs,
+  resolveGitSource,
+  type ParsedGitSource,
+} from "./git.js";
 import { withLock } from "./lock.js";
-import { loadManifest } from "./manifest.js";
+import { assertValidPluginEntry, loadManifest } from "./manifest.js";
 import {
   generationDir,
   generationReadyPath,
@@ -17,7 +25,7 @@ import {
 } from "./paths.js";
 import { addPackage, ensureHostSdkPeerRule, initPluginWorkspace, removePackage, updatePackage } from "./pnpm.js";
 import { assertSafePackageArg, redactSource } from "./source.js";
-import { readState, writeState, type InstalledPluginRecord } from "./state.js";
+import { readState, writeState, type InstalledPluginGit, type InstalledPluginRecord, type PluginState } from "./state.js";
 
 export type PluginManagerOptions = {
   dataDir: string;
@@ -37,6 +45,12 @@ export type WorkspaceScanError = {
   error: string;
 };
 
+type MutationTarget = {
+  name?: string;
+  source: string;
+  git?: InstalledPluginGit;
+};
+
 const GENERATION_GRACE_MS = 10 * 60_000;
 
 export class PluginManager {
@@ -51,17 +65,52 @@ export class PluginManager {
 
   async add(source: string): Promise<ListedPlugin[]> {
     const safeSource = assertSafePackageArg(source, "source");
-    return this.mutate((work) => addPackage(work, safeSource, this.env), { source: safeSource });
+    const gitSpec = await resolveGitSource(safeSource);
+    return this.mutate(async (work) => {
+      if (gitSpec) {
+        return this.installFromGit(work, gitSpec);
+      }
+      const beforeDeps = await readWorkspaceDependencyMap(work);
+      await addPackage(work, safeSource, this.env);
+      await prunePackedTarballs(work);
+      const afterDeps = await readWorkspaceDependencyMap(work);
+      const changedName = detectChangedDependency(beforeDeps, afterDeps, safeSource);
+      return {
+        name: changedName,
+        source: redactSource(safeSource),
+        git: undefined,
+      };
+    });
   }
 
   async update(name: string): Promise<ListedPlugin[]> {
     const safeName = assertSafePackageArg(name, "name");
-    return this.mutate((work) => updatePackage(work, safeName, this.env), { name: safeName });
+    return this.mutate(async (work, previous) => {
+      const existing = previous.plugins.find((plugin) => plugin.name === safeName);
+      if (existing?.git) {
+        const gitSpec: ParsedGitSource = {
+          cloneUrl: existing.git.url,
+          redactedUrl: existing.git.url,
+          displaySource: existing.source,
+          ref: existing.git.ref,
+          subdir: existing.git.subdir,
+          secrets: [],
+        };
+        return this.installFromGit(work, gitSpec, safeName);
+      }
+      await updatePackage(work, safeName, this.env);
+      await prunePackedTarballs(work);
+      return undefined;
+    });
   }
 
   async remove(name: string): Promise<ListedPlugin[]> {
     const safeName = assertSafePackageArg(name, "name");
-    return this.mutate((work) => removePackage(work, safeName, this.env), { name: safeName });
+    return this.mutate(async (work) => {
+      await removePackage(work, safeName, this.env);
+      await prunePackedTarballs(work);
+      return undefined;
+    });
   }
 
   /**
@@ -75,6 +124,7 @@ export class PluginManager {
     await mkdir(pluginRoot(this.dataDir), { recursive: true });
     await withLock(lockPath(this.dataDir), async () => {
       await this.migrateLegacyLayout();
+      await cleanupStaleGitBuilds(this.dataDir);
       await this.pruneGenerationsLocked(new Set());
     });
     this.initialized = true;
@@ -114,9 +164,34 @@ export class PluginManager {
     });
   }
 
+  private async installFromGit(
+    work: string,
+    gitSpec: ParsedGitSource,
+    expectedName?: string,
+  ): Promise<MutationTarget> {
+    await mkdir(pluginRoot(this.dataDir), { recursive: true });
+    const buildRoot = await mkdtemp(join(pluginRoot(this.dataDir), gitBuildPrefix()));
+    try {
+      const packed = await buildAndPackGitPlugin(gitSpec, work, buildRoot, this.env);
+      if (expectedName && packed.packageName !== expectedName) {
+        throw new Error(
+          `git repository package name "${packed.packageName}" does not match installed plugin "${expectedName}"`,
+        );
+      }
+      await addPackage(work, packed.packedRelativeSpec, this.env);
+      await prunePackedTarballs(work);
+      return {
+        name: packed.packageName,
+        source: gitSpec.displaySource,
+        git: packed.git,
+      };
+    } finally {
+      await rm(buildRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
   private async mutate(
-    op: (work: string) => Promise<void>,
-    extra: { source?: string; name?: string },
+    op: (work: string, previous: PluginState) => Promise<MutationTarget | undefined>,
   ): Promise<ListedPlugin[]> {
     await this.initialize();
     return withLock(lockPath(this.dataDir), async () => {
@@ -125,8 +200,8 @@ export class PluginManager {
       await rm(work, { recursive: true, force: true });
       try {
         await this.stageWork(work, previous.activeGeneration);
-        await op(work);
-        const plugins = await this.scanWorkspace(work, previous.plugins, extra.source);
+        const target = await op(work, previous);
+        const plugins = await this.scanWorkspace(work, previous.plugins, target);
         await writeReadyMarker(generationReadyPath(work));
         const generation = newGenerationId();
         await mkdir(generationsDir(this.dataDir), { recursive: true });
@@ -237,9 +312,9 @@ export class PluginManager {
   private async scanWorkspace(
     workspaceDir: string,
     known: InstalledPluginRecord[] = [],
-    addedSource?: string,
+    target?: MutationTarget,
   ): Promise<InstalledPluginRecord[]> {
-    const { records, errors } = await this.scan(workspaceDir, known, addedSource);
+    const { records, errors } = await this.scan(workspaceDir, known, target);
     if (errors.length > 0) {
       throw new Error(
         `invalid plugin install: ${errors.map((error) => `${error.name}: ${error.error}`).join("; ")}`,
@@ -251,7 +326,7 @@ export class PluginManager {
   private async scan(
     workspaceDir: string,
     known: InstalledPluginRecord[] = [],
-    addedSource?: string,
+    target?: MutationTarget,
   ): Promise<{ records: InstalledPluginRecord[]; errors: WorkspaceScanError[] }> {
     const names = await readWorkspaceDependencies(workspaceDir);
     const previousByName = new Map(known.map((plugin) => [plugin.name, plugin]));
@@ -266,12 +341,17 @@ export class PluginManager {
           errors.push({ name, error: "missing viate.entry" });
           continue;
         }
+        await assertValidPluginEntry(packageDir, manifest.entry);
         const prior = previousByName.get(manifest.name);
+        const isTarget = Boolean(target && (target.name === manifest.name || (!target.name && !prior)));
+        const source = redactSource(isTarget ? target!.source : (prior?.source ?? name));
+        const git = isTarget ? target!.git : prior?.git;
         records.push({
           name: manifest.name,
           version: manifest.version,
-          source: redactSource(prior?.source ?? addedSource ?? name),
+          source,
           id: manifest.id,
+          ...(git ? { git } : {}),
         });
       } catch (error) {
         errors.push({ name, error: error instanceof Error ? error.message : String(error) });
@@ -286,22 +366,67 @@ function newGenerationId(): string {
   return `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
 }
 
-async function readWorkspaceDependencies(workspaceDir: string): Promise<string[]> {
+async function readWorkspaceDependencyMap(workspaceDir: string): Promise<Record<string, string>> {
   try {
     const parsed: unknown = JSON.parse(await readFile(join(workspaceDir, "package.json"), "utf8"));
     if (!parsed || typeof parsed !== "object" || !("dependencies" in parsed) || !parsed.dependencies) {
-      return [];
+      return {};
     }
     if (typeof parsed.dependencies !== "object") {
-      return [];
+      return {};
     }
-    return Object.keys(parsed.dependencies).sort();
+    const deps: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed.dependencies as Record<string, unknown>)) {
+      if (typeof value === "string") {
+        deps[key] = value;
+      }
+    }
+    return deps;
   } catch (error) {
     if (isErrno(error, "ENOENT")) {
-      return [];
+      return {};
     }
     throw error;
   }
+}
+
+async function readWorkspaceDependencies(workspaceDir: string): Promise<string[]> {
+  return Object.keys(await readWorkspaceDependencyMap(workspaceDir)).sort();
+}
+
+function detectChangedDependency(
+  before: Record<string, string>,
+  after: Record<string, string>,
+  source: string,
+): string | undefined {
+  for (const name of Object.keys(after)) {
+    if (!(name in before)) {
+      return name;
+    }
+  }
+  for (const [name, spec] of Object.entries(after)) {
+    if (before[name] !== spec) {
+      return name;
+    }
+  }
+  const inferred = inferPackageNameFromSpec(source);
+  if (inferred && inferred in after) {
+    return inferred;
+  }
+  return undefined;
+}
+
+function inferPackageNameFromSpec(source: string): string | undefined {
+  const trimmed = source.trim();
+  if (!trimmed || trimmed.includes("://") || trimmed.startsWith(".") || trimmed.startsWith("/")) {
+    return undefined;
+  }
+  if (trimmed.startsWith("@")) {
+    const secondAt = trimmed.indexOf("@", 1);
+    return secondAt === -1 ? trimmed : trimmed.slice(0, secondAt);
+  }
+  const at = trimmed.indexOf("@");
+  return at === -1 ? trimmed : trimmed.slice(0, at);
 }
 
 function isErrno(error: unknown, code: string): boolean {

@@ -1,8 +1,14 @@
 #!/usr/bin/env node
-import { defaultDataDir, PluginManager } from "@viateai/plugin-manager";
+import {
+  defaultDataDir,
+  extractSourceSecrets,
+  PluginManager,
+  redactInstallerOutput,
+} from "@viateai/plugin-manager";
 import { parseArgs } from "./args.js";
 
 async function main(argv: string[]): Promise<number> {
+  const inputSecrets = argv.flatMap((token) => extractSourceSecrets(token));
   try {
     const parsed = parseArgs(argv);
     const dataDir = parsed.dataDir ?? defaultDataDir();
@@ -30,8 +36,8 @@ async function main(argv: string[]): Promise<number> {
       }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`${message}\n`);
+    const raw = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`${redactInstallerOutput(raw, inputSecrets)}\n`);
     return 1;
   }
 }

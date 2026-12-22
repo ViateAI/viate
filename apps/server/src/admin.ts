@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
+  extractSourceSecrets,
   redactInstallerOutput,
   redactSource,
+  type InstalledPluginGit,
   type ListedPlugin,
   type PluginLoadFailure,
 } from "@viateai/plugin-manager";
@@ -45,6 +47,7 @@ export type AdminPluginView = {
   version: string;
   source: string;
   id: string | null;
+  git?: InstalledPluginGit | null;
   status: "active" | "pending";
   restartRequired: boolean;
   error: string | null;
@@ -138,6 +141,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     input: { source?: string; name?: string },
   ): Promise<PluginOperationResult> {
     const source = input.source ? redactSource(input.source) : null;
+    const inputSecrets = input.source ? extractSourceSecrets(input.source) : [];
     const name = input.name ?? null;
     try {
       if (action === "add") {
@@ -159,7 +163,10 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       });
       return { plugins: await pluginViews(), log };
     } catch (error) {
-      const message = redactInstallerOutput(error instanceof Error ? error.message : "plugin operation failed");
+      const message = redactInstallerOutput(
+        error instanceof Error ? error.message : "plugin operation failed",
+        inputSecrets,
+      );
       const log = options.store.addOperationLog({
         action,
         name,
@@ -1094,6 +1101,7 @@ function toPluginViews(
       version: plugin.version,
       source: redactSource(plugin.source),
       id: plugin.id,
+      git: plugin.git ? { ...plugin.git, url: redactSource(plugin.git.url) } : null,
       status: notApplied ? "pending" : "active",
       restartRequired: notApplied,
       error: errors.get(plugin.name) ?? null,

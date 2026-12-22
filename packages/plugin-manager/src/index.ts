@@ -13,10 +13,17 @@ export {
   type LoadActivePluginsOptions,
 } from "./loader.js";
 export { defaultDataDir, pluginRoot } from "./paths.js";
-export { readState, type InstalledPluginRecord, type PluginState } from "./state.js";
+export { readState, type InstalledPluginGit, type InstalledPluginRecord, type PluginState } from "./state.js";
 export {
   assertSafePackageArg,
+  extractSourceSecrets,
   redactInstallerOutput,
   redactSource,
   type PackageArgKind,
 } from "./source.js";
+export {
+  parseGitFragment,
+  parseGitRemoteSource,
+  resolveGitSource,
+  type ParsedGitSource,
+} from "./git.js";

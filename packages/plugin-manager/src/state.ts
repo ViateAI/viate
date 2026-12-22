@@ -1,12 +1,21 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { statePath } from "./paths.js";
+import { redactSource } from "./source.js";
+
+export type InstalledPluginGit = {
+  url: string;
+  ref?: string;
+  subdir?: string;
+  commit: string;
+};
 
 export type InstalledPluginRecord = {
   name: string;
   version: string;
   source: string;
   id: string | null;
+  git?: InstalledPluginGit;
 };
 
 export type PendingOperation = {
@@ -61,14 +70,43 @@ function normalizeState(state: StoredState): PluginState {
   return {
     version: 1,
     activeGeneration: typeof state.activeGeneration === "string" ? state.activeGeneration : null,
-    plugins: Array.isArray(state.plugins) ? state.plugins : [],
+    plugins: Array.isArray(state.plugins) ? state.plugins.map(normalizePluginRecord) : [],
     pending: isPendingOperation(pending)
       ? {
           ...pending,
           ready: pending.ready === true,
-          plugins: Array.isArray(pending.plugins) ? pending.plugins : [],
+          plugins: Array.isArray(pending.plugins) ? pending.plugins.map(normalizePluginRecord) : [],
         }
       : null,
+  };
+}
+
+function normalizePluginRecord(record: InstalledPluginRecord): InstalledPluginRecord {
+  const git = normalizeGit(record.git);
+  return {
+    name: record.name,
+    version: record.version,
+    source: record.source,
+    id: record.id ?? null,
+    ...(git ? { git } : {}),
+  };
+}
+
+function normalizeGit(value: unknown): InstalledPluginGit | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.url !== "string" || !obj.url.trim() || typeof obj.commit !== "string" || !obj.commit.trim()) {
+    return undefined;
+  }
+  const ref = typeof obj.ref === "string" && obj.ref.trim() ? obj.ref.trim() : undefined;
+  const subdir = typeof obj.subdir === "string" && obj.subdir.trim() ? obj.subdir.trim() : undefined;
+  return {
+    url: redactSource(obj.url),
+    ...(ref ? { ref } : {}),
+    ...(subdir ? { subdir } : {}),
+    commit: obj.commit.trim(),
   };
 }
 

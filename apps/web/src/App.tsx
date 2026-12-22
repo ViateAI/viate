@@ -526,6 +526,8 @@ function PluginsPage({ onNotice }: { onNotice: NoticeFn }) {
             <dl className="meta-list">
               <div><dt>{m.label_version()}</dt><dd>{plugin.version}</dd></div>
               <div><dt>{m.label_source()}</dt><dd>{plugin.source}</dd></div>
+              {plugin.git?.ref ? <div><dt>{m.label_git_ref()}</dt><dd>{plugin.git.ref}</dd></div> : null}
+              {plugin.git?.commit ? <div><dt>{m.label_git_commit()}</dt><dd title={plugin.git.commit}>{plugin.git.commit.slice(0, 7)}</dd></div> : null}
               {plugin.id ? <div><dt>{m.label_provider()}</dt><dd>{plugin.id}</dd></div> : null}
             </dl>
             {plugin.id ? (() => {

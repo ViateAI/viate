@@ -8,11 +8,19 @@ export type PublicEndpointType =
 
 export type ModelInputModality = "text" | "image";
 
+export type AdminPluginGit = {
+  url: string;
+  ref?: string;
+  subdir?: string;
+  commit: string;
+};
+
 export type AdminPlugin = {
   name: string;
   version: string;
   source: string;
   id: string | null;
+  git?: AdminPluginGit | null;
   status: "active" | "pending";
   restartRequired: boolean;
   error: string | null;
