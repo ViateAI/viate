@@ -240,11 +240,9 @@ describe("epay payments", { concurrency: false }, () => {
 
     const disabled = await buildApp({ logger: false, store });
     const catalog = await portal(disabled, session, { method: "GET", url: "/api/portal/payments" });
-    assert.equal(catalog.statusCode, 401);
-    const again = await login(disabled, "pay@example.com");
-    const listed = await portal(disabled, again, { method: "GET", url: "/api/portal/payments" });
-    assert.equal(listed.json().enabled, false);
-    const blocked = await portal(disabled, again, { method: "POST", url: "/api/portal/payments", payload: { usd: "10.00" } });
+    assert.equal(catalog.statusCode, 200);
+    assert.equal(catalog.json().enabled, false);
+    const blocked = await portal(disabled, session, { method: "POST", url: "/api/portal/payments", payload: { usd: "10.00" } });
     assert.equal(blocked.statusCode, 503);
     assert.equal(blocked.json().error.message, "payments are not configured");
     await disabled.close();

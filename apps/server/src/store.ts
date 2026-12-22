@@ -28,8 +28,10 @@ import {
 import { formatCents } from "./epay.js";
 import { asNano, chargeNano, formatUsd, parseRateUsdToNano, parseUsdToNano, sqlInteger } from "./money.js";
 import type { ContextPriceTier } from "./model-prices.js";
+import type { SessionRecord } from "./sessions.js";
 
 const VIDEO_REQUEST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const WEB_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 export type KeepaliveStatus = "idle" | "ok" | "failed" | "needs_reauth";
 
@@ -762,6 +764,7 @@ export class AdminStore {
     migrateConnectionSettings(db);
     migrateUsers(db);
     migrateAdminGrants(db);
+    migrateWebSessions(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS user_balance_holds (
         request_id TEXT PRIMARY KEY,
@@ -2673,6 +2676,97 @@ export class AdminStore {
     return { user: this.toUser(row), canAdmin: row.status === "active" && row.admin_granted === 1 };
   }
 
+  createWebSession(
+    subject: WebSessionSubject,
+    ttlMs = WEB_SESSION_TTL_MS,
+    now = Date.now(),
+  ): SessionRecord<WebSessionSubject> {
+    const createdAtIso = new Date(now).toISOString();
+    const expiresAt = now + ttlMs;
+    const expiresAtIso = new Date(expiresAt).toISOString();
+    const id = randomBytes(32).toString("hex");
+    const csrf = randomBytes(32).toString("hex");
+    this.db.prepare("DELETE FROM web_sessions WHERE expires_at <= ?").run(createdAtIso);
+    this.db
+      .prepare(
+        `INSERT INTO web_sessions (
+          token_hash, user_id, password_version, csrf, created_at, expires_at, revoked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+      )
+      .run(this.secretHash(id), subject.userId, subject.passwordVersion, csrf, createdAtIso, expiresAtIso);
+    return {
+      id,
+      csrf,
+      createdAt: now,
+      expiresAt,
+      subject: { userId: subject.userId, passwordVersion: subject.passwordVersion },
+    };
+  }
+
+  resolveWebSession(
+    token: string | undefined,
+    now = Date.now(),
+  ): { user: GatewayUser; canAdmin: boolean; session: SessionRecord<WebSessionSubject> } | null {
+    if (!token) return null;
+    const tokenHash = this.secretHash(token);
+    const nowIso = new Date(now).toISOString();
+    const row = this.db
+      .prepare(`
+        SELECT
+          s.user_id,
+          s.password_version AS session_password_version,
+          s.csrf,
+          s.created_at AS session_created_at,
+          s.expires_at AS session_expires_at,
+          s.revoked_at AS session_revoked_at,
+          u.id,
+          u.email,
+          u.name,
+          u.password_hash,
+          u.password_version,
+          u.status,
+          u.balance_nano,
+          u.inflight,
+          u.created_at,
+          u.updated_at,
+          EXISTS (SELECT 1 FROM admin_grants WHERE user_id = u.id) AS admin_granted
+        FROM web_sessions s
+        LEFT JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ?
+      `)
+      .get(tokenHash) as WebSessionJoinRow | undefined;
+    if (!row) return null;
+    if (row.session_expires_at <= nowIso) {
+      this.db.prepare("DELETE FROM web_sessions WHERE token_hash = ?").run(tokenHash);
+      return null;
+    }
+    if (row.id === null || row.password_version !== row.session_password_version) {
+      this.db.prepare("DELETE FROM web_sessions WHERE token_hash = ?").run(tokenHash);
+      return null;
+    }
+    const session: SessionRecord<WebSessionSubject> = {
+      id: token,
+      csrf: row.csrf,
+      createdAt: Date.parse(row.session_created_at),
+      expiresAt: Date.parse(row.session_expires_at),
+      subject: { userId: row.user_id, passwordVersion: row.session_password_version },
+    };
+    const userRow = row as WebSessionJoinRow & { id: string };
+    if (userRow.status !== "active") {
+      return { user: this.toUser(userRow), canAdmin: false, session };
+    }
+    if (userRow.session_revoked_at !== null) {
+      this.db.prepare("DELETE FROM web_sessions WHERE token_hash = ?").run(tokenHash);
+      return null;
+    }
+    return { user: this.toUser(userRow), canAdmin: userRow.admin_granted === 1, session };
+  }
+
+  revokeWebSession(token: string | undefined): void {
+    if (!token) return;
+    this.db.prepare("DELETE FROM web_sessions WHERE token_hash = ?").run(this.secretHash(token));
+  }
+
   hasActiveAdmin(): boolean {
     return this.db.prepare(`
       SELECT 1 FROM admin_grants JOIN users ON users.id = user_id WHERE users.status = 'active' LIMIT 1
@@ -2684,36 +2778,48 @@ export class AdminStore {
   }
 
   updateUser(id: string, patch: { name?: string; status?: string; password?: string }): GatewayUser {
-    const row = this.requireUserRow(id);
-    const name = patch.name === undefined ? row.name : normalizeName(patch.name);
-    let status = row.status;
-    if (patch.status !== undefined) {
-      if (patch.status !== "active" && patch.status !== "disabled") {
-        throw Object.assign(new Error("invalid status"), { statusCode: 400 });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.requireUserRow(id);
+      const name = patch.name === undefined ? row.name : normalizeName(patch.name);
+      let status = row.status;
+      if (patch.status !== undefined) {
+        if (patch.status !== "active" && patch.status !== "disabled") {
+          throw Object.assign(new Error("invalid status"), { statusCode: 400 });
+        }
+        status = patch.status;
       }
-      status = patch.status;
-    }
-    const now = new Date().toISOString();
-    if (patch.password !== undefined) {
-      // A Web password reset must not let one operator take over another granted identity.
-      // Check in the UPDATE itself so a concurrent ops grant cannot race with a reset.
-      const { changes } = this.db.prepare(`
-        UPDATE users SET name = ?, status = ?, password_hash = ?, password_version = password_version + 1, updated_at = ?
-        WHERE id = ? AND NOT EXISTS (SELECT 1 FROM admin_grants WHERE user_id = users.id)
-      `)
-        .run(name, status, hashPassword(normalizePassword(patch.password)), now, id);
-      if (changes === 0) {
-        throw Object.assign(new Error("administrator password resets require deployment access; use your Portal to change your own password"), { statusCode: 403 });
+      const now = new Date().toISOString();
+      if (patch.password !== undefined) {
+        // A Web password reset must not let one operator take over another granted identity.
+        // Check in the UPDATE itself so a concurrent ops grant cannot race with a reset.
+        const { changes } = this.db.prepare(`
+          UPDATE users SET name = ?, status = ?, password_hash = ?, password_version = password_version + 1, updated_at = ?
+          WHERE id = ? AND NOT EXISTS (SELECT 1 FROM admin_grants WHERE user_id = users.id)
+        `)
+          .run(name, status, hashPassword(normalizePassword(patch.password)), now, id);
+        if (changes === 0) {
+          throw Object.assign(new Error("administrator password resets require deployment access; use your Portal to change your own password"), { statusCode: 403 });
+        }
+        this.db.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(id);
+      } else {
+        this.db.prepare("UPDATE users SET name = ?, status = ?, updated_at = ? WHERE id = ?").run(name, status, now, id);
       }
-    } else {
-      this.db.prepare("UPDATE users SET name = ?, status = ?, updated_at = ? WHERE id = ?").run(name, status, now, id);
+      if (patch.status === "disabled") {
+        this.db
+          .prepare("UPDATE oauth_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL")
+          .run(now, id);
+        this.db
+          .prepare("UPDATE web_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL")
+          .run(now, id);
+      }
+      const updated = this.requireUser(id);
+      this.db.exec("COMMIT");
+      return updated;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
-    if (patch.status === "disabled") {
-      this.db
-        .prepare("UPDATE oauth_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL")
-        .run(now, id);
-    }
-    return this.requireUser(id);
   }
 
   authenticateUser(email: string, password: string): GatewayUser {
@@ -2745,13 +2851,21 @@ export class AdminStore {
     if (!verifyPassword(currentPassword, row.password_hash)) {
       throw Object.assign(new Error("invalid password"), { statusCode: 401 });
     }
-    const next = normalizePassword(newPassword);
-    const { changes } = this.db.prepare(`
-      UPDATE users SET password_hash = ?, password_version = password_version + 1, updated_at = ?
-      WHERE id = ? AND password_version = ? AND status = 'active'
-    `).run(hashPassword(next), new Date().toISOString(), id, row.password_version);
-    if (changes === 0) {
-      throw Object.assign(new Error("account credentials or status changed; sign in again"), { statusCode: 409 });
+    const nextHash = hashPassword(normalizePassword(newPassword));
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const { changes } = this.db.prepare(`
+        UPDATE users SET password_hash = ?, password_version = password_version + 1, updated_at = ?
+        WHERE id = ? AND password_version = ? AND status = 'active'
+      `).run(nextHash, new Date().toISOString(), id, row.password_version);
+      if (changes === 0) {
+        throw Object.assign(new Error("account credentials or status changed; sign in again"), { statusCode: 409 });
+      }
+      this.db.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
   }
 
@@ -3703,6 +3817,17 @@ export class AdminStore {
     const nowIso = new Date(now).toISOString();
     this.db.prepare("DELETE FROM oauth_codes WHERE expires_at < ?").run(nowIso);
     this.db.prepare("DELETE FROM oauth_tokens WHERE expires_at < ?").run(nowIso);
+    this.db.prepare("DELETE FROM web_sessions WHERE expires_at <= ?").run(nowIso);
+    this.db
+      .prepare(
+        `DELETE FROM web_sessions
+         WHERE revoked_at IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM users
+             WHERE users.id = web_sessions.user_id AND users.status = 'active'
+           )`,
+      )
+      .run();
   }
 
   private bumpRequestStats(record: RequestLogRecord): void {
@@ -4215,6 +4340,22 @@ function releaseOutstandingHolds(db: DatabaseSync): void {
   }
 }
 
+function migrateWebSessions(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS web_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      password_version INTEGER NOT NULL,
+      csrf TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS web_sessions_user_id ON web_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS web_sessions_expires_at ON web_sessions(expires_at);
+  `);
+}
+
 function migrateUsers(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -4695,6 +4836,26 @@ const ACTIVE_ADMIN_SUBJECT = `
   SELECT 1 FROM admin_grants JOIN users ON users.id = user_id
   WHERE users.id = ? AND users.password_version = ? AND users.status = 'active'
 `;
+
+type WebSessionJoinRow = {
+  user_id: string;
+  session_password_version: number;
+  csrf: string;
+  session_created_at: string;
+  session_expires_at: string;
+  session_revoked_at: string | null;
+  id: string | null;
+  email: string;
+  name: string;
+  password_hash: string;
+  password_version: number;
+  status: string;
+  balance_nano: number | bigint;
+  inflight: number | bigint;
+  created_at: string;
+  updated_at: string;
+  admin_granted: number;
+};
 
 type UserRow = {
   id: string;

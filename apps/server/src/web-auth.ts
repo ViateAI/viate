@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { canonicalEmail } from "./passwords.js";
 import type { LoginRateLimiter } from "./rate-limit.js";
-import { SessionStore, clearCookieHeader, cookieHeader, csrfEqual, parseCookies, type SessionRecord } from "./sessions.js";
+import { clearCookieHeader, cookieHeader, csrfEqual, parseCookies, type SessionRecord } from "./sessions.js";
 import type { AdminStore, GatewayUser, WebSessionSubject } from "./store.js";
 
 const WEB_COOKIE = "viate_web";
@@ -21,7 +21,6 @@ export function registerWebAuth(
   limiter: LoginRateLimiter,
   hasAdminRoutes: boolean,
 ): WebAuth {
-  const sessions = new SessionStore<WebSessionSubject>();
   const sessionId = (request: FastifyRequest) => parseCookies(request.headers.cookie)[WEB_COOKIE];
   const adminAvailable = () => hasAdminRoutes && store.hasActiveAdmin();
 
@@ -32,15 +31,11 @@ export function registerWebAuth(
   }
 
   function identify(request: FastifyRequest): WebSession | null {
-    const session = sessions.get(sessionId(request));
-    if (!session) return null;
     // Both credential freshness and management authorization come from the current database state.
-    const identity = resolveIdentity(session.subject);
-    if (!identity) {
-      sessions.revoke(session.id);
-      return null;
-    }
-    return { ...identity, session };
+    const identity = store.resolveWebSession(sessionId(request));
+    if (!identity) return null;
+    if (!hasAdminRoutes) identity.canAdmin = false;
+    return identity;
   }
 
   void app.register(async (scope) => {
@@ -74,8 +69,8 @@ export function registerWebAuth(
       if (identity.user.status !== "active") return authError(reply, 403, "user disabled");
 
       limiter.reset(key);
-      sessions.revoke(sessionId(request));
-      const session = sessions.create(subject);
+      store.revokeWebSession(sessionId(request));
+      const session = store.createWebSession(subject, SESSION_MAX_AGE * 1000);
       reply.header("set-cookie", cookieHeader(WEB_COOKIE, session.id, SESSION_MAX_AGE, {
         secure: requestProtocol(request) === "https",
       }));
@@ -94,7 +89,7 @@ export function registerWebAuth(
       const session = identify(request)?.session;
       if (!session) return authError(reply, 401, "unauthorized");
       if (!verifyWebWrite(request, reply, session)) return reply;
-      sessions.revoke(session.id);
+      store.revokeWebSession(session.id);
       reply.header("set-cookie", clearCookieHeader(WEB_COOKIE, { secure: requestProtocol(request) === "https" }));
       return { ok: true };
     });
