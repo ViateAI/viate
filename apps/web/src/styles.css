@@ -1169,6 +1169,12 @@ textarea {
   color: var(--muted-foreground);
 }
 
+.badge.manual {
+  background: var(--background);
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--foreground) 35%, var(--background));
+}
+
 .login-screen {
   min-height: 100dvh;
   display: grid;
@@ -2237,6 +2243,26 @@ body:has(.edit-dialog[open]) { overflow: hidden; }
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+.endpoint-hint {
+  margin: 0;
+  font-size: 0.78rem;
+}
+.endpoint-dialog-meta {
+  display: grid;
+  gap: 4px;
+}
+.endpoint-cap-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.4;
 }
 .clamp-1 {
   overflow: hidden;

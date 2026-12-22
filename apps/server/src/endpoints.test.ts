@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseAdvertisedEndpointTypes, parseRequiredEndpointTypes, VIATE_DEFAULT_ENDPOINT_TYPES } from "./endpoints.js";
+import { deriveDefaultEndpointTypes, parseAdvertisedEndpointTypes, parseRequiredEndpointTypes } from "./endpoints.js";
 
 describe("parseAdvertisedEndpointTypes", () => {
   it("keeps known types in stable order and rejects unknown values", () => {
@@ -20,7 +20,7 @@ describe("parseAdvertisedEndpointTypes", () => {
       "openai-video",
     ]);
     assert.deepEqual(parseAdvertisedEndpointTypes([]), []);
-    assert.deepEqual([...VIATE_DEFAULT_ENDPOINT_TYPES], ["openai", "openai-response"]);
+    assert.deepEqual(deriveDefaultEndpointTypes(undefined), []);
     assert.throws(() => parseAdvertisedEndpointTypes(["anthropic"]), /unsupported endpoint type/);
     assert.throws(() => parseAdvertisedEndpointTypes(undefined), /advertisedEndpointTypes is required/);
   });

@@ -4,6 +4,7 @@ import type { PluginLoadFailure } from "@viateai/plugin-manager";
 import { registerAdminRoutes, type PluginOperator } from "./admin.js";
 import { registerChatRoute, type ChatRouteOptions, type ModelPriceLookup } from "./chat.js";
 import { createKeepaliveScheduler } from "./keepalive.js";
+import { deriveDefaultEndpointTypes } from "./endpoints.js";
 import type { PluginRuntime } from "./plugin-runtime.js";
 import { registerAdminStatic } from "./static.js";
 import { registerOAuthRoutes } from "./oauth.js";
@@ -115,6 +116,9 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
   // the same reference so a hot swap needs no re-registration.
   const providers =
     runtime?.providers ?? new Map((options.providers ?? []).map((provider) => [provider.id, provider]));
+  if (store) {
+    store.setDefaultEndpointTypesResolver((providerId) => deriveDefaultEndpointTypes(providers.get(providerId)));
+  }
   const subscriptions = store
     ? createSubscriptionScheduler({ store, providers, log: app.log })
     : undefined;

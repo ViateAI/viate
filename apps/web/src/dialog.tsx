@@ -61,6 +61,7 @@ export function useDialogDismiss<T extends HTMLElement>(
 export function ConfirmDialog({
   title,
   body,
+  error = null,
   confirmLabel,
   busy = false,
   onCancel,
@@ -68,6 +69,7 @@ export function ConfirmDialog({
 }: {
   title: string;
   body: string;
+  error?: string | null;
   confirmLabel: string;
   busy?: boolean;
   onCancel: () => void;
@@ -92,6 +94,7 @@ export function ConfirmDialog({
       <div ref={panelRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <h2 id={titleId}>{title}</h2>
         <p>{body}</p>
+        {error ? <p className="banner error" role="alert">{error}</p> : null}
         <div className="row-actions">
           <button
             className="danger"

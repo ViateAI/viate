@@ -36,6 +36,7 @@ export type AdminPlugin = {
   hasKeepalive: boolean;
   hasSubscription: boolean;
   advertisedEndpointTypes: PublicEndpointType[];
+  advertisedEndpointTypesOverridden: boolean;
   connectionSettings: ConnectionSettingField[];
 };
 
@@ -212,6 +213,8 @@ export type ChannelView = {
   name: string;
   ratio: string;
   rule: ChannelRule;
+  userCount: number;
+  keyCount: number;
 };
 
 export type PortalEndpointType = PublicEndpointType;

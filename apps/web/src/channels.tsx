@@ -5,7 +5,7 @@ import { ConfirmDialog } from "./dialog";
 import { EditDialog } from "./edit-dialog";
 import { PageActions } from "./page-actions";
 import { m } from "./paraglide/messages.js";
-import { actionFailure, type NoticeFn } from "./toast";
+import { type NoticeFn } from "./toast";
 
 export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
   const [channels, setChannels] = useState<ChannelView[] | null>(null);
@@ -15,6 +15,7 @@ export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
   const [editor, setEditor] = useState<{ channel?: ChannelView } | null>(null);
   const [confirm, setConfirm] = useState<ChannelView | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -52,11 +53,22 @@ export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
               <h2>{channel.name}</h2>
               <span className="badge">{channel.ratio}x</span>
             </div>
-            <div className="meta">{describeRule(channel.rule)}</div>
+            <div className="meta">
+              {describeRule(channel.rule)} · {m.count_channel_users({ count: channel.userCount })} · {m.count_channel_keys({ count: channel.keyCount })}
+            </div>
           </div>
           <div className="row-actions">
             <button type="button" onClick={() => openEditor(channel)}>{m.action_edit()}</button>
-            <button className="danger" type="button" onClick={() => setConfirm(channel)}>{m.action_delete()}</button>
+            <button
+              className="danger"
+              type="button"
+              onClick={() => {
+                setConfirmError(null);
+                setConfirm(channel);
+              }}
+            >
+              {m.action_delete()}
+            </button>
           </div>
         </article>
       ))}</div> : null}
@@ -78,23 +90,27 @@ export function ChannelsPage({ onNotice }: { onNotice: NoticeFn }) {
       {confirm ? (
         <ConfirmDialog
           title={m.channels_delete_title({ name: confirm.name })}
-          body={m.channels_delete_body()}
+          body={confirmDeleteBody(confirm)}
+          error={confirmError}
           confirmLabel={m.action_delete()}
           busy={confirmBusy}
-          onCancel={() => setConfirm(null)}
+          onCancel={() => {
+            setConfirm(null);
+            setConfirmError(null);
+          }}
           onConfirm={async () => {
             setConfirmBusy(true);
-            setError(null);
+            setConfirmError(null);
             onNotice(null);
             try {
               await api(`/api/admin/channels/${confirm.id}`, { method: "DELETE" });
               setChannels((current) => current?.filter((row) => row.id !== confirm.id) ?? null);
               onNotice(m.channels_deleted());
+              setConfirm(null);
             } catch (err) {
-              actionFailure(channels !== null, onNotice, setError, isApiError(err) ? err.message : m.error_delete());
+              setConfirmError(deleteErrorMessage(err));
             } finally {
               setConfirmBusy(false);
-              setConfirm(null);
             }
           }}
         />
@@ -264,4 +280,24 @@ function describeRule(rule: ChannelRule): string {
     return m.channels_rule_all();
   }
   return rule.modelIds.length <= 4 ? rule.modelIds.join(", ") : m.count_rule_models({ count: rule.modelIds.length });
+}
+
+function confirmDeleteBody(channel: ChannelView): string {
+  if (channel.userCount === 0 && channel.keyCount === 0) {
+    return m.channels_delete_body();
+  }
+  return m.channels_delete_body_in_use({
+    users: m.count_channel_users({ count: channel.userCount }),
+    keys: m.count_channel_keys({ count: channel.keyCount }),
+  });
+}
+
+function deleteErrorMessage(err: unknown): string {
+  if (isApiError(err)) {
+    if (err.status === 404 || err.message === "channel not found") {
+      return m.channels_error_not_found();
+    }
+    return m.channels_error_delete({ reason: err.message });
+  }
+  return m.channels_error_delete_network();
 }

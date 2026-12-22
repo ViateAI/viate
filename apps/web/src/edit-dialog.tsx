@@ -36,13 +36,14 @@ export function Modal({ title, onCancel, children }: {
   );
 }
 
-export function EditDialog({ title, target, description, submitLabel, disabled, errorLabel, onCancel, onSave, children }: {
+export function EditDialog({ title, target, description, submitLabel, disabled, errorLabel, extraAction, onCancel, onSave, children }: {
   title: string;
   target?: string;
   description?: ReactNode;
   submitLabel: string;
   disabled?: boolean;
   errorLabel: () => string;
+  extraAction?: { label: string; onClick: () => Promise<void | string> };
   onCancel: () => void;
   onSave: () => Promise<void | string>;
   children: ReactNode;
@@ -156,6 +157,34 @@ export function EditDialog({ title, target, description, submitLabel, disabled, 
           <button type="submit" className="primary" disabled={busy || disabled || confirmDiscard}>
             {busy ? m.busy_saving() : submitLabel}
           </button>
+          {extraAction ? (
+            <button
+              type="button"
+              disabled={busy || confirmDiscard}
+              onClick={async () => {
+                if (submitting.current || confirmDiscard) return;
+                submitting.current = true;
+                setBusy(true);
+                setError(null);
+                try {
+                  const failure = await extraAction.onClick();
+                  if (failure) {
+                    setError(failure);
+                    return;
+                  }
+                  changed.current = false;
+                  onCancel();
+                } catch (err) {
+                  setError(isApiError(err) ? err.message : errorLabel());
+                } finally {
+                  submitting.current = false;
+                  setBusy(false);
+                }
+              }}
+            >
+              {extraAction.label}
+            </button>
+          ) : null}
           <button ref={cancel} type="button" className="ghost" disabled={busy} onClick={requestClose}>{m.action_cancel()}</button>
           {dirty && !busy ? <span className="meta">{m.edit_unsaved()}</span> : null}
         </div>

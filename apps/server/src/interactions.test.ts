@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { parseGoogleInteractionsUsage, type HttpExchange, type ProviderHandler } from "@viateai/sdk";
 import { buildApp, type App } from "./app.js";
-import { parseAdvertisedEndpointTypes, parseRequiredEndpointTypes, VIATE_DEFAULT_ENDPOINT_TYPES } from "./endpoints.js";
+import { deriveDefaultEndpointTypes, parseAdvertisedEndpointTypes, parseRequiredEndpointTypes } from "./endpoints.js";
 import { deriveMessageHash, resetRoutingStateForTests } from "./routing.js";
 import { AdminStore } from "./store.js";
 import { issueClient, seedTestAdmin, testAdminAccount, zeroModelPrices } from "./test-support.js";
@@ -559,8 +559,12 @@ describe("Google Interactions native routes and governance", () => {
     assert.ok(estimateOutputTokens(jsonOut, "application/json") > 0);
   });
 
-  it("recognizes google-interactions endpoint type without changing default advertised endpoints", () => {
-    assert.deepEqual([...VIATE_DEFAULT_ENDPOINT_TYPES], ["openai", "openai-response"]);
+  it("recognizes google-interactions endpoint type and derives it only when implemented", () => {
+    assert.deepEqual(deriveDefaultEndpointTypes(undefined), []);
+    assert.deepEqual(
+      deriveDefaultEndpointTypes(interactionsProvider("google-ai-ultra", async () => ({ status: 200, headers: {}, body: null }))),
+      ["google-interactions"],
+    );
     assert.deepEqual(parseAdvertisedEndpointTypes(["google-interactions", "openai"]), [
       "openai",
       "google-interactions",

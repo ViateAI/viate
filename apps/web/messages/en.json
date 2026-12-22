@@ -284,6 +284,13 @@
 
   "plugins_applied": "Plugins reloaded.",
   "plugins_advertised": "Advertised on GET /v1/models. Requests are unchanged.",
+  "plugins_endpoints_auto": "Auto",
+  "plugins_endpoints_manual": "Manual",
+  "plugins_endpoints_implemented": "Plugin implements: {endpoints}.",
+  "plugins_endpoints_implemented_none": "Plugin implements no mappable public endpoints.",
+  "plugins_endpoints_capability_tag": "Implemented",
+  "plugins_endpoints_reset": "Reset to auto",
+  "plugins_endpoints_reset_done": "Advertised endpoints reset to automatic derivation.",
   "plugins_empty_body": "Add an official tarball path to get started.",
   "plugins_empty_title": "No plugins installed",
   "plugins_install_hint": "Local path, tarball, git URL, or npm package. Leading dashes are rejected.",
@@ -518,8 +525,12 @@
 
   "channels_create": "Create channel",
   "channels_deleted": "Channel deleted.",
-  "channels_delete_body": "Keys on this channel lose access to it.",
+  "channels_delete_body": "This channel has no customer grants or bound keys. Deleting it will not affect existing customers or keys.",
+  "channels_delete_body_in_use": "This channel currently has {users} and {keys}. Deleting it revokes those customer grants and immediately disables bound keys (key records and usage history are kept for auditing and manual revocation).",
   "channels_delete_title": "Delete {name}?",
+  "channels_error_not_found": "This channel no longer exists. Close this dialog and refresh the list.",
+  "channels_error_delete": "Delete failed: {reason}",
+  "channels_error_delete_network": "Delete failed. Check your network or server status and try again.",
   "channels_edit": "Edit channel",
   "channels_empty": "No channels yet.",
   "channels_filter_keeps": "Filters this list. The channel keeps every selected model.",
@@ -551,6 +562,26 @@
       "match": {
         "countPlural=one": "{count: number} model",
         "countPlural=other": "{count: number} models"
+      }
+    }
+  ],
+  "count_channel_users": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count: number} customer grant",
+        "countPlural=other": "{count: number} customer grants"
+      }
+    }
+  ],
+  "count_channel_keys": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count: number} bound key",
+        "countPlural=other": "{count: number} bound keys"
       }
     }
   ],
