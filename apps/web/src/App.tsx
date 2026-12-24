@@ -1404,7 +1404,14 @@ function ConnectionDialog({
           <DeviceCodePanel connectionId={connId} flow={oauth} onComplete={finishSaved} onError={setError} />
         ) : null}
         {method?.type === "oauth" && oauth?.type === "authorization_url" && connId ? (
-          <AuthUrlPanel connectionId={connId} url={oauth.authorizationUrl} onComplete={finishSaved} onError={setError} />
+          <AuthUrlPanel
+            key={`${connId}:${oauth.state}`}
+            connectionId={connId}
+            url={oauth.authorizationUrl}
+            state={oauth.state}
+            onComplete={finishSaved}
+            onError={setError}
+          />
         ) : null}
         {oauth?.type === "paste_code" ? (
           <label>
@@ -1662,26 +1669,33 @@ function DeviceCodePanel({
 function AuthUrlPanel({
   connectionId,
   url,
+  state,
   onComplete,
   onError,
 }: {
   connectionId: string;
   url: string;
+  state: string;
   onComplete: () => Promise<void>;
   onError: (value: string | null) => void;
 }) {
   const [callback, setCallback] = useState("");
   const [busy, setBusy] = useState(false);
+  const manualBusyRef = useRef(false);
+  const finishedRef = useRef(false);
+  const timerRef = useRef<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     let polling = false;
+    finishedRef.current = false;
+    const statusUrl = `/api/admin/connections/${encodeURIComponent(connectionId)}/oauth/status?state=${encodeURIComponent(state)}`;
     const timer = window.setInterval(async () => {
-      if (cancelled || polling) return;
+      if (cancelled || polling || finishedRef.current || manualBusyRef.current) return;
       polling = true;
       try {
-        const result = await api<{ connections: Connection[] }>("/api/admin/connections");
-        const found = result.connections.find((c) => c.id === connectionId);
-        if (found?.hasCredentials && !cancelled) {
+        const result = await api<{ status: "pending" | "complete" | "none" }>(statusUrl);
+        if (result.status === "complete" && !cancelled && !finishedRef.current && !manualBusyRef.current) {
+          finishedRef.current = true;
           window.clearInterval(timer);
           await onComplete();
         }
@@ -1691,11 +1705,13 @@ function AuthUrlPanel({
         polling = false;
       }
     }, 2_000);
+    timerRef.current = timer;
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      if (timerRef.current === timer) timerRef.current = null;
     };
-  }, [connectionId, onComplete]);
+  }, [connectionId, state, onComplete]);
 
   return (
     <>
@@ -1724,6 +1740,8 @@ function AuthUrlPanel({
           type="button"
           disabled={busy || callback.trim() === ""}
           onClick={async () => {
+            if (manualBusyRef.current || finishedRef.current || callback.trim() === "") return;
+            manualBusyRef.current = true;
             setBusy(true);
             onError(null);
             try {
@@ -1731,10 +1749,17 @@ function AuthUrlPanel({
                 method: "POST",
                 body: JSON.stringify({ callback }),
               });
+              if (finishedRef.current) return;
+              finishedRef.current = true;
+              if (timerRef.current !== null) {
+                window.clearInterval(timerRef.current);
+                timerRef.current = null;
+              }
               await onComplete();
             } catch (err) {
               onError(isApiError(err) ? err.message : m.error_oauth());
             } finally {
+              manualBusyRef.current = false;
               setBusy(false);
             }
           }}

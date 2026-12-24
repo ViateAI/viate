@@ -122,7 +122,14 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
   const subscriptions = store
     ? createSubscriptionScheduler({ store, providers, log: app.log })
     : undefined;
-  const keepalive = store ? createKeepaliveScheduler({ store, providers, log: app.log }) : undefined;
+  const keepalive = store
+    ? createKeepaliveScheduler({
+        store,
+        providers,
+        log: app.log,
+        onNeedsReauth: (connectionId) => subscriptions?.pauseForReauth(connectionId),
+      })
+    : undefined;
   if (requestLogs) {
     app.addHook("onClose", async () => {
       await requestLogs.close();

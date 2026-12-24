@@ -35,6 +35,8 @@ const WEB_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 export type KeepaliveStatus = "idle" | "ok" | "failed" | "needs_reauth";
 
+export type CredentialsChangeSource = "admin" | "keepalive";
+
 export type SubscriptionStatus = "unknown" | "ok" | "failed" | "needs_reauth";
 
 export type SubscriptionUnit = "currency" | "percent" | "requests" | "tokens";
@@ -596,7 +598,7 @@ export class AdminStore {
   private readonly db: DatabaseSync;
   private readonly key: Buffer;
   readonly dataDir: string;
-  private readonly credentialsListeners = new Set<(connectionId: string) => void>();
+  private readonly credentialsListeners = new Set<(connectionId: string, source: CredentialsChangeSource) => void>();
   private defaultEndpointTypesResolver: ((providerId: string) => ProxyEndpointType[]) | null = null;
 
   private constructor(db: DatabaseSync, key: Buffer, dataDir: string) {
@@ -784,16 +786,16 @@ export class AdminStore {
     this.db.close();
   }
 
-  onCredentialsChanged(listener: (connectionId: string) => void): () => void {
+  onCredentialsChanged(listener: (connectionId: string, source: CredentialsChangeSource) => void): () => void {
     this.credentialsListeners.add(listener);
     return () => {
       this.credentialsListeners.delete(listener);
     };
   }
 
-  private notifyCredentialsChanged(connectionId: string): void {
+  private notifyCredentialsChanged(connectionId: string, source: CredentialsChangeSource = "admin"): void {
     for (const listener of this.credentialsListeners) {
-      listener(connectionId);
+      listener(connectionId, source);
     }
   }
 
@@ -835,7 +837,13 @@ export class AdminStore {
     return created;
   }
 
-  putCredentials(id: string, credentials: unknown, displayLabel?: string, initiator?: WebSessionSubject): StoredConnection {
+  putCredentials(
+    id: string,
+    credentials: unknown,
+    displayLabel?: string,
+    initiator?: WebSessionSubject,
+    source: CredentialsChangeSource = "admin",
+  ): StoredConnection {
     const existing = this.requireRow(id);
     const now = new Date().toISOString();
     const enc = encryptSecret(this.key, JSON.stringify(credentials ?? null));
@@ -847,7 +855,7 @@ export class AdminStore {
       initiator, enc, label, now, id,
     );
     const updated = this.requireConnection(id);
-    this.notifyCredentialsChanged(id);
+    this.notifyCredentialsChanged(id, source);
     return updated;
   }
 

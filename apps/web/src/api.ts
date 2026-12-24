@@ -187,7 +187,7 @@ export type AdminPublishedModel = {
 };
 
 export type OAuthStart =
-  | { type: "authorization_url"; authorizationUrl: string }
+  | { type: "authorization_url"; authorizationUrl: string; state: string }
   | {
       type: "device_code";
       userCode: string;

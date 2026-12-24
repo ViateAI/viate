@@ -57,6 +57,7 @@ type NormalizedSubscription =
 export type SubscriptionScheduler = {
   start(): void;
   refresh(connectionId: string): Promise<SubscriptionView>;
+  pauseForReauth(connectionId: string): void;
   /** Drops scheduling for removed providers and resumes it for new ones. */
   reconcile(): void;
   stop(): void;
@@ -182,12 +183,32 @@ export function createSubscriptionScheduler(options: {
     }
   };
 
+  const pauseForReauth = (connectionId: string): void => {
+    clearTimer(connectionId);
+    backoffDelay.delete(connectionId);
+    backoffUntil.delete(connectionId);
+    pending.delete(connectionId);
+  };
+
+  const viewFor = (connectionId: string): SubscriptionView => {
+    const view = buildSubscriptionViews(store, providers).find((candidate) => candidate.connectionId === connectionId);
+    if (!view) {
+      throw httpError(404, "connection not found");
+    }
+    return view;
+  };
+
   const schedule = (connectionId: string, delayMs: number): void => {
     clearTimer(connectionId);
     const timer = setTimeout(() => {
       timers.delete(connectionId);
       const stored = store.getConnection(connectionId);
-      if (!stored?.active || !stored.hasCredentials || !providers.get(stored.providerId)?.subscription) {
+      if (
+        !stored?.active ||
+        !stored.hasCredentials ||
+        !providers.get(stored.providerId)?.subscription ||
+        needsKeepaliveReauth(stored)
+      ) {
         return;
       }
       void refresh(connectionId).catch((error: unknown) => {
@@ -208,6 +229,10 @@ export function createSubscriptionScheduler(options: {
 
   const pull = async (connectionId: string): Promise<SubscriptionView> => {
     const stored = requireRefreshable(store, providers, connectionId);
+    if (needsKeepaliveReauth(stored)) {
+      pauseForReauth(connectionId);
+      return viewFor(connectionId);
+    }
     const provider = providers.get(stored.providerId);
     if (!provider?.subscription) {
       throw httpError(400, "provider does not support subscription");
@@ -234,34 +259,32 @@ export function createSubscriptionScheduler(options: {
       store.saveSubscriptionSuccess(connectionId, { plan: normalized.plan, dueAt, usages: normalized.usages });
       backoffDelay.delete(connectionId);
       backoffUntil.delete(connectionId);
-      if (store.getConnection(connectionId)?.active) {
+      const latest = store.getConnection(connectionId);
+      if (latest?.active && !needsKeepaliveReauth(latest)) {
         schedule(connectionId, normalized.nextDueMs);
       } else {
-        clearTimer(connectionId);
+        pauseForReauth(connectionId);
       }
     } else {
+      const latest = store.getConnection(connectionId);
+      if (normalized.status === "failed" && latest && needsKeepaliveReauth(latest)) {
+        pauseForReauth(connectionId);
+        return viewFor(connectionId);
+      }
       store.saveSubscriptionFailure(connectionId, normalized.status, normalized.error);
       log.warn({ connectionId, providerId: stored.providerId, status: normalized.status, error: normalized.error }, "subscription refresh failed");
       if (normalized.status === "needs_reauth") {
-        backoffDelay.delete(connectionId);
-        backoffUntil.delete(connectionId);
-        clearTimer(connectionId);
-      } else {
+        pauseForReauth(connectionId);
+      } else if (latest?.active && !needsKeepaliveReauth(latest)) {
         const delay = backoffDelay.get(connectionId) ?? SUBSCRIPTION_BACKOFF_MIN_MS;
         backoffDelay.set(connectionId, Math.min(delay * 2, SUBSCRIPTION_BACKOFF_MAX_MS));
         backoffUntil.set(connectionId, Date.now() + delay);
-        if (store.getConnection(connectionId)?.active) {
-          schedule(connectionId, delay);
-        } else {
-          clearTimer(connectionId);
-        }
+        schedule(connectionId, delay);
+      } else {
+        pauseForReauth(connectionId);
       }
     }
-    const view = buildSubscriptionViews(store, providers).find((candidate) => candidate.connectionId === connectionId);
-    if (!view) {
-      throw httpError(404, "connection not found");
-    }
-    return view;
+    return viewFor(connectionId);
   };
 
   const refresh = (connectionId: string): Promise<SubscriptionView> => {
@@ -272,12 +295,17 @@ export function createSubscriptionScheduler(options: {
     if (existing) {
       return existing;
     }
-    let providerId: string;
+    let stored: StoredConnection;
     try {
-      providerId = requireRefreshable(store, providers, connectionId).providerId;
+      stored = requireRefreshable(store, providers, connectionId);
     } catch (error) {
       return Promise.reject(error);
     }
+    if (needsKeepaliveReauth(stored)) {
+      pauseForReauth(connectionId);
+      return Promise.resolve(viewFor(connectionId));
+    }
+    const providerId = stored.providerId;
     const promise = new Promise<SubscriptionView>((resolve, reject) => {
       enqueue(providerId, async () => {
         if (stopped) {
@@ -311,7 +339,8 @@ export function createSubscriptionScheduler(options: {
     if (!connection.active || !connection.hasCredentials || !providers.get(connection.providerId)?.subscription) {
       return;
     }
-    if (connection.subscriptionStatus === "needs_reauth") {
+    if (connection.subscriptionStatus === "needs_reauth" || needsKeepaliveReauth(connection)) {
+      pauseForReauth(connection.id);
       return;
     }
     if (inflight.has(connection.id) || timers.has(connection.id)) {
@@ -332,10 +361,20 @@ export function createSubscriptionScheduler(options: {
     });
   };
 
-  const unsubscribe = store.onCredentialsChanged((connectionId) => {
+  const unsubscribe = store.onCredentialsChanged((connectionId, source) => {
     const stored = store.getConnection(connectionId);
     if (!stored?.active || !stored.hasCredentials || !providers.get(stored.providerId)?.subscription) {
       return;
+    }
+    if (needsKeepaliveReauth(stored)) {
+      pauseForReauth(connectionId);
+      return;
+    }
+    if (source === "keepalive" && stored.subscriptionStatus === "ok" && stored.subscriptionDueAt) {
+      const due = Date.parse(stored.subscriptionDueAt);
+      if (!Number.isNaN(due) && due > Date.now()) {
+        return;
+      }
     }
     backoffDelay.delete(connectionId);
     backoffUntil.delete(connectionId);
@@ -357,7 +396,7 @@ export function createSubscriptionScheduler(options: {
       if (!connection.active || !connection.hasCredentials || !providers.get(connection.providerId)?.subscription) {
         continue;
       }
-      if (connection.subscriptionStatus === "needs_reauth") {
+      if (connection.subscriptionStatus === "needs_reauth" || needsKeepaliveReauth(connection)) {
         continue;
       }
       if (inflight.has(connection.id) || timers.has(connection.id)) {
@@ -396,19 +435,22 @@ export function createSubscriptionScheduler(options: {
     reconcile() {
       for (const connectionId of new Set([...timers.keys(), ...backoffDelay.keys(), ...backoffUntil.keys()])) {
         const stored = store.getConnection(connectionId);
-        if (stored?.active && stored.hasCredentials && providers.get(stored.providerId)?.subscription) {
+        if (
+          stored?.active &&
+          stored.hasCredentials &&
+          providers.get(stored.providerId)?.subscription &&
+          !needsKeepaliveReauth(stored)
+        ) {
           continue;
         }
-        clearTimer(connectionId);
-        backoffDelay.delete(connectionId);
-        backoffUntil.delete(connectionId);
-        pending.delete(connectionId);
+        pauseForReauth(connectionId);
       }
       if (!stopped) {
         resume(0);
       }
     },
     refresh,
+    pauseForReauth,
     stop() {
       stopped = true;
       unsubscribe();
@@ -473,6 +515,7 @@ function toView(
     };
   }
   const viewed = usages.map((usage) => ({ ...usage, level: usageLevel(usage) }));
+  const keepaliveReauth = !orphan && needsKeepaliveReauth(connection);
   return {
     connectionId: connection.id,
     providerId: connection.providerId,
@@ -481,15 +524,19 @@ function toView(
     hasCredentials: connection.hasCredentials,
     orphan,
     support: "supported",
-    status: connection.subscriptionStatus,
-    error: connection.subscriptionError,
+    status: keepaliveReauth ? "needs_reauth" : connection.subscriptionStatus,
+    error: keepaliveReauth ? (connection.keepaliveError || connection.subscriptionError) : connection.subscriptionError,
     plan: connection.subscriptionPlan,
     fetchedAt: connection.subscriptionAt,
     dueAt: connection.subscriptionDueAt,
-    stale: stale(connection, usages.length > 0, now),
+    stale: keepaliveReauth ? usages.length > 0 : stale(connection, usages.length > 0, now),
     level: worstLevel(viewed.map((usage) => usage.level)),
     usages: viewed.map(({ connectionId: _connectionId, position: _position, ...usage }) => usage),
   };
+}
+
+function needsKeepaliveReauth(connection: StoredConnection): boolean {
+  return connection.keepaliveStatus === "needs_reauth";
 }
 
 function stale(connection: StoredConnection, hasUsages: boolean, now: number): boolean {

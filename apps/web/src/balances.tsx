@@ -372,6 +372,9 @@ function statusLabel(view: SubscriptionView): string {
   if (view.support === "unsupported") {
     return m.status_not_reported();
   }
+  if (view.status === "needs_reauth") {
+    return m.status_sign_in_again();
+  }
   if (view.level === "exhausted") {
     return m.status_exhausted();
   }
@@ -380,9 +383,6 @@ function statusLabel(view: SubscriptionView): string {
   }
   if (view.status === "failed") {
     return m.status_failed();
-  }
-  if (view.status === "needs_reauth") {
-    return m.status_sign_in_again();
   }
   if (view.stale) {
     return m.status_stale();

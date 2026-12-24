@@ -23,8 +23,9 @@ export function createKeepaliveScheduler(options: {
   store: AdminStore;
   providers: Map<string, ProviderHandler>;
   log: FastifyBaseLogger;
+  onNeedsReauth?: (connectionId: string) => void;
 }): KeepaliveScheduler {
-  const { store, providers, log } = options;
+  const { store, providers, log, onNeedsReauth } = options;
   const timers = new Map<string, NodeJS.Timeout>();
   const inFlight = new Set<string>();
   const pending = new Map<string, KeepaliveReason>();
@@ -86,6 +87,8 @@ export function createKeepaliveScheduler(options: {
             connection.connectionId,
             result.credentials === undefined ? connection.credentials : result.credentials,
             result.displayLabel,
+            undefined,
+            "keepalive",
           );
         } finally {
           persistFromKeepalive.delete(connection.connectionId);
@@ -105,6 +108,7 @@ export function createKeepaliveScheduler(options: {
       }
       if (result.status === "needs_reauth") {
         backoffMs.delete(connection.connectionId);
+        onNeedsReauth?.(connection.connectionId);
         return;
       }
       if (result.status === "ok") {

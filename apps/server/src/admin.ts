@@ -93,6 +93,8 @@ export type AdminRouteOptions = {
 };
 
 const CORE_TIMEOUT_MS = 10 * 60 * 1_000;
+const COMPLETED_OAUTH_TTL_MS = 15 * 60_000;
+const COMPLETED_OAUTH_MAX = 256;
 const ADMIN_SUBJECT = Symbol("adminSubject");
 
 type PendingOAuth = {
@@ -104,13 +106,54 @@ type PendingOAuth = {
   session?: unknown;
 };
 
+type CompletedOAuth = {
+  connectionId: string;
+  providerId: string;
+  provider: ProviderHandler;
+  expiresAt: number;
+};
+
 export async function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOptions): Promise<void> {
   const runtime = options.pluginRuntime;
   // Live registry on a hot-swap server; a private snapshot for stubs.
   const providers =
     runtime?.providers ?? new Map((options.providers ?? []).map((provider) => [provider.id, provider]));
   const pendingOAuth = new Map<string, PendingOAuth>();
+  const completedOAuth = new Map<string, CompletedOAuth>();
   app.decorateRequest(ADMIN_SUBJECT, null);
+
+  function pruneCompletedOAuth(now = Date.now()): void {
+    for (const [state, entry] of completedOAuth) {
+      if (entry.expiresAt <= now) {
+        completedOAuth.delete(state);
+      }
+    }
+  }
+
+  function clearCompletedOAuthForConnection(connectionId: string): void {
+    for (const [state, entry] of completedOAuth) {
+      if (entry.connectionId === connectionId) {
+        completedOAuth.delete(state);
+      }
+    }
+  }
+
+  function recordCompletedOAuth(pending: PendingOAuth, connectionId: string): void {
+    const now = Date.now();
+    pruneCompletedOAuth(now);
+    completedOAuth.delete(pending.state);
+    while (completedOAuth.size >= COMPLETED_OAUTH_MAX) {
+      const oldest = completedOAuth.keys().next().value;
+      if (oldest === undefined) break;
+      completedOAuth.delete(oldest);
+    }
+    completedOAuth.set(pending.state, {
+      connectionId,
+      providerId: pending.providerId,
+      provider: pending.provider,
+      expiresAt: now + COMPLETED_OAUTH_TTL_MS,
+    });
+  }
 
   async function pluginViews(): Promise<AdminPluginView[]> {
     const listed = await options.pluginManager.list();
@@ -186,6 +229,11 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
           pendingOAuth.delete(connectionId);
         }
       }
+      for (const [state, entry] of completedOAuth) {
+        if (providers.get(entry.providerId) !== entry.provider) {
+          completedOAuth.delete(state);
+        }
+      }
     });
   }
 
@@ -201,12 +249,14 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     if (pendingOAuth.get(connectionId) !== pending) throw inputError("no pending OAuth flow");
     pendingOAuth.delete(connectionId);
     const stored = options.store.getConnection(connectionId);
-    return options.store.putCredentials(
+    const updated = options.store.putCredentials(
       connectionId,
       result.credentials,
       stored ? preservedOAuthLabel(stored, result.displayLabel) : result.displayLabel,
       pending.initiator,
     );
+    recordCompletedOAuth(pending, connectionId);
+    return updated;
   }
 
   async function exchangePendingOAuth(
@@ -529,6 +579,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       } else if (!options.store.isActiveAdmin(initiator)) {
         return authError(reply, 403, "admin access required");
       }
+      clearCompletedOAuthForConnection(id);
       pendingOAuth.set(id, {
         providerId: stored.providerId,
         provider,
@@ -536,10 +587,31 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
         initiator,
         ...(started.session === undefined ? {} : { session: started.session }),
       });
-      return publicOAuthStart(started);
+      return publicOAuthStart(started, state);
     } catch (error) {
       return sendInputError(reply, error);
     }
+  });
+
+  app.get("/api/admin/connections/:id/oauth/status", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const query = request.query as { state?: string };
+    const state = typeof query.state === "string" ? query.state.trim() : "";
+    if (!state) {
+      return reply.code(400).send({ error: { message: "state is required", type: "viate_error" } });
+    }
+    const stored = options.store.getConnection(id);
+    if (!stored) {
+      return reply.code(404).send({ error: { message: "connection not found", type: "viate_error" } });
+    }
+    pruneCompletedOAuth();
+    if (pendingOAuth.get(id)?.state === state) {
+      return { status: "pending" as const };
+    }
+    if (completedOAuth.get(state)?.connectionId === id) {
+      return { status: "complete" as const };
+    }
+    return { status: "none" as const };
   });
 
   app.post("/api/admin/connections/:id/oauth/poll", async (request, reply) => {
@@ -632,6 +704,8 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
         }
       }
       options.store.deleteConnection(id);
+      pendingOAuth.delete(id);
+      clearCompletedOAuthForConnection(id);
       return { ok: true };
     } catch (error) {
       return sendStoreError(reply, error);
@@ -1157,8 +1231,11 @@ function readStringRecord(value: unknown): Record<string, string> | undefined | 
   return record;
 }
 
-function publicOAuthStart(started: OAuthStartResult): Omit<OAuthStartResult, "session"> {
+function publicOAuthStart(started: OAuthStartResult, state: string): Omit<OAuthStartResult, "session"> & { state?: string } {
   const { session: _, ...result } = started;
+  if (result.type === "authorization_url") {
+    return { ...result, state };
+  }
   return result;
 }
 
