@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/ViateAI/viate/compare/sdk-v2.1.0...sdk-v2.2.0) (2026-12-26)
+
+
+### Features
+
+* **sdk,server,web:** bind channels by provider and plugin upstream identity ([244ab82](https://github.com/ViateAI/viate/commit/244ab82ac9e4fd76d29654fea78b53a0878ff82f))
+
 ## [2.1.0](https://github.com/ViateAI/viate/compare/sdk-v2.0.0...sdk-v2.1.0) (2026-12-21)
 
 
