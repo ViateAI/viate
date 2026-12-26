@@ -64,6 +64,7 @@ function logActionLabel(action: string): string {
 const PUBLIC_ENDPOINT_TYPES: PublicEndpointType[] = [
   "openai",
   "openai-response",
+  "openai-embedding",
   "openai-image",
   "openai-audio",
   "openai-video",
@@ -74,6 +75,7 @@ const INPUT_MODALITIES: ModelInputModality[] = ["text", "image"];
 function endpointLabel(type: PublicEndpointType): string {
   if (type === "openai") return m.endpoint_chat_completions();
   if (type === "openai-response") return m.endpoint_responses();
+  if (type === "openai-embedding") return m.endpoint_embeddings();
   if (type === "openai-image") return m.endpoint_images();
   if (type === "openai-audio") return m.endpoint_audio();
   if (type === "openai-video") return m.endpoint_video();
@@ -85,6 +87,7 @@ function implementedEndpointTypes(capabilities: AdminPlugin["capabilities"]): Pu
   const implemented: PublicEndpointType[] = [];
   if (has("chatCompletions")) implemented.push("openai");
   if (has("responses")) implemented.push("openai-response");
+  if (has("embeddings")) implemented.push("openai-embedding");
   if (has("imageGenerations") || has("imageEdits")) implemented.push("openai-image");
   if (has("audioSpeech") || has("audioTranscriptions")) implemented.push("openai-audio");
   if (has("videoGenerations") || has("videoEdits") || has("videoExtensions") || has("videoResult")) {
@@ -782,13 +785,14 @@ function InputModalityEditor({ title, target, initial, onCancel, onSave }: {
   );
 }
 
-function EndpointEditor({ title, target, description, initial, implementedTypes, requireEndpoint, onCancel, onSave, onReset }: {
+function EndpointEditor({ title, target, description, initial, implementedTypes, requireEndpoint, resetLabel, onCancel, onSave, onReset }: {
   title: string;
   target: string;
   description?: ReactNode;
   initial: PublicEndpointType[];
   implementedTypes?: PublicEndpointType[];
   requireEndpoint?: boolean;
+  resetLabel?: string;
   onCancel: () => void;
   onSave: (types: PublicEndpointType[]) => Promise<void>;
   onReset?: () => Promise<void>;
@@ -802,7 +806,7 @@ function EndpointEditor({ title, target, description, initial, implementedTypes,
       submitLabel={m.action_save()}
       disabled={requireEndpoint && !types.length}
       errorLabel={m.error_update}
-      extraAction={onReset ? { label: m.plugins_endpoints_reset(), onClick: onReset } : undefined}
+      extraAction={onReset ? { label: resetLabel ?? m.plugins_endpoints_reset(), onClick: onReset } : undefined}
       onCancel={onCancel}
       onSave={() => onSave(types)}
     >
@@ -2310,7 +2314,7 @@ function ModelsPage({
                                   <InputModalitySummary modalities={model.inputModalities ?? ["text"]} />
                                   {model.inputModalities == null ? <span className="meta">{m.models_input_default()}</span> : null}
                                 </span>
-                                {model.custom ? (
+                                {model.custom || (model.endpointTypes && model.endpointTypes.length > 0) ? (
                                   <span className="model-endpoint-summary">
                                     <EndpointSummary types={endpointSelection(model)} />
                                     {model.endpointTypes == null ? <span className="meta">{m.status_inherited()}</span> : null}
@@ -2321,13 +2325,13 @@ function ModelsPage({
                                     aria-label={model.enabled ? m.models_disable({ name: model.name }) : m.models_enable({ name: model.name })}
                                     onClick={() => void setModelEnabled(model.id, !model.enabled)}
                                   >{model.enabled ? m.action_disable() : m.action_enable()}</button>
-                                  {model.custom ? <>
-                                    <button type="button" disabled={inventoryLocked} onClick={() => {
-                                      if (selected) {
-                                        onNotice(null);
-                                        setEditor({ connection: selected, model });
-                                      }
-                                    }}>{m.edit_model()}</button>
+                                  <button type="button" disabled={inventoryLocked} onClick={() => {
+                                    if (selected) {
+                                      onNotice(null);
+                                      setEditor({ connection: selected, model });
+                                    }
+                                  }}>{m.edit_model()}</button>
+                                  {model.custom ? (
                                     <button
                                       className="danger"
                                       type="button"
@@ -2336,7 +2340,7 @@ function ModelsPage({
                                     >
                                       {m.action_remove()}
                                     </button>
-                                  </> : null}
+                                  ) : null}
                                 </span>
                               </div>
                             </div>
@@ -2449,6 +2453,7 @@ function ModelsPage({
           target={`${editor.model.name} · ${editor.connection.displayLabel || editor.connection.providerId}`}
           initial={endpointSelection(editor.model)}
           requireEndpoint
+          resetLabel={m.models_endpoints_reset()}
           onCancel={() => setEditor(null)}
           onSave={async (endpointTypes) => {
             const result = await api<ConnectionModelCatalog>(
@@ -2459,6 +2464,15 @@ function ModelsPage({
             onNotice(m.edit_saved());
             void publishedRefresh.read();
           }}
+          onReset={!editor.model.custom && editor.model.endpointTypes && editor.model.endpointTypes.length > 0 ? async () => {
+            const result = await api<ConnectionModelCatalog>(
+              `/api/admin/connections/${editor.connection.id}/models/${encodeURIComponent(editor.model!.id)}/endpoints`,
+              { method: "DELETE" },
+            );
+            setCatalog(result);
+            onNotice(m.models_endpoints_reset_done());
+            void publishedRefresh.read();
+          } : undefined}
         />
       ) : <CustomModelEditor connection={editor.connection} onCancel={() => setEditor(null)} onSaved={(result, id) => {
         setCatalog(result);

@@ -76,7 +76,8 @@ describe("deriveDefaultEndpointTypes", () => {
     assert.deepEqual(deriveDefaultEndpointTypes(interactionsAndMedia), ["google-interactions"]);
   });
 
-  it("falls back to multimedia endpoints only when no general reasoning capability exists", () => {
+  it("falls back to embedding and multimedia endpoints only when no general reasoning capability exists", () => {
+    assert.deepEqual(deriveDefaultEndpointTypes({ id: "embed-only", embeddings: okExchange }), ["openai-embedding"]);
     assert.deepEqual(deriveDefaultEndpointTypes({ id: "img", imageGenerations: okExchange }), ["openai-image"]);
     assert.deepEqual(deriveDefaultEndpointTypes({ id: "img-edit", imageEdits: okExchange }), ["openai-image"]);
     assert.deepEqual(deriveDefaultEndpointTypes({ id: "stt", audioTranscriptions: okExchange }), ["openai-audio"]);
@@ -98,8 +99,7 @@ describe("deriveDefaultEndpointTypes", () => {
 
   it("returns empty for providers with no mappable public endpoint capabilities", () => {
     const provider: ProviderHandler = {
-      id: "embed-only",
-      embeddings: okExchange,
+      id: "list-only",
       async listModels() {
         return { object: "list", data: [] };
       },
@@ -218,7 +218,7 @@ describe("dynamic advertised endpoint storage and admin API", () => {
         "google-interactions",
       ]);
       assert.equal(pluginMap.get("@viate-test/ultra")?.advertisedEndpointTypesOverridden, false);
-      assert.deepEqual(pluginMap.get("@viate-test/embed")?.advertisedEndpointTypes, []);
+      assert.deepEqual(pluginMap.get("@viate-test/embed")?.advertisedEndpointTypes, ["openai-embedding"]);
       assert.equal(pluginMap.get("@viate-test/embed")?.advertisedEndpointTypesOverridden, false);
       assert.deepEqual(pluginMap.get("@viate-test/broken")?.advertisedEndpointTypes, []);
       assert.equal(pluginMap.get("@viate-test/broken")?.advertisedEndpointTypesOverridden, false);

@@ -14,11 +14,13 @@ describe("parseAdvertisedEndpointTypes", () => {
       "openai-image",
       "openai-audio",
     ]);
-    assert.deepEqual(parseAdvertisedEndpointTypes(["openai-video", "openai-audio", "openai"]), [
+    assert.deepEqual(parseAdvertisedEndpointTypes(["openai-video", "openai-audio", "openai-embedding", "openai"]), [
       "openai",
+      "openai-embedding",
       "openai-audio",
       "openai-video",
     ]);
+    assert.deepEqual(parseAdvertisedEndpointTypes(["openai-embedding"]), ["openai-embedding"]);
     assert.deepEqual(parseAdvertisedEndpointTypes([]), []);
     assert.deepEqual(deriveDefaultEndpointTypes(undefined), []);
     assert.throws(() => parseAdvertisedEndpointTypes(["anthropic"]), /unsupported endpoint type/);

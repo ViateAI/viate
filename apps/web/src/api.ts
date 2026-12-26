@@ -1,6 +1,7 @@
 export type PublicEndpointType =
   | "openai"
   | "openai-response"
+  | "openai-embedding"
   | "openai-image"
   | "openai-audio"
   | "openai-video"

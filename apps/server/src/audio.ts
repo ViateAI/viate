@@ -47,7 +47,11 @@ export function loggedResponseBody(capability: string, contentType: string | und
   if (isAudioResponse(capability, contentType)) {
     return audioPlaceholder(body);
   }
-  return redactImagePayload(body);
+  const redacted = redactImagePayload(body);
+  if (capability === "embeddings") {
+    return redactEmbeddingPayload(redacted);
+  }
+  return redacted;
 }
 
 function asObject(value: unknown): { model?: unknown; input?: unknown; voice?: unknown; file?: unknown } | null {
@@ -78,4 +82,28 @@ function audioPlaceholder(body: unknown): string {
     return `«${Buffer.byteLength(body)} bytes»`;
   }
   return "«audio»";
+}
+
+function redactEmbeddingPayload(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(redactEmbeddingPayload);
+  }
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    if (key === "embedding") {
+      if (Array.isArray(nested) && nested.every((item) => typeof item === "number")) {
+        out[key] = `«${nested.length} dims»`;
+        continue;
+      }
+      if (typeof nested === "string") {
+        out[key] = `«${nested.length} chars»`;
+        continue;
+      }
+    }
+    out[key] = redactEmbeddingPayload(nested);
+  }
+  return out;
 }

@@ -821,6 +821,15 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     }
   });
 
+  app.delete("/api/admin/connections/:id/models/:modelId/endpoints", async (request, reply) => {
+    const { id, modelId } = request.params as { id: string; modelId: string };
+    try {
+      return options.store.clearConnectionModelEndpointTypes(id, decodeURIComponent(modelId));
+    } catch (error) {
+      return sendStoreError(reply, error);
+    }
+  });
+
   app.delete("/api/admin/connections/:id/models/:modelId", async (request, reply) => {
     const { id, modelId } = request.params as { id: string; modelId: string };
     try {

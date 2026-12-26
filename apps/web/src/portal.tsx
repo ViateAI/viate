@@ -34,6 +34,7 @@ type PortalUsage = {
 const ENDPOINT_ORDER: PortalEndpointType[] = [
   "openai",
   "openai-response",
+  "openai-embedding",
   "openai-image",
   "openai-audio",
   "openai-video",
@@ -43,6 +44,7 @@ const ENDPOINT_ORDER: PortalEndpointType[] = [
 function endpointLabel(endpoint: PortalEndpointType): string {
   if (endpoint === "openai") return m.endpoint_chat();
   if (endpoint === "openai-response") return m.endpoint_responses();
+  if (endpoint === "openai-embedding") return m.endpoint_embeddings();
   if (endpoint === "openai-image") return m.endpoint_image();
   if (endpoint === "openai-audio") return m.endpoint_audio();
   if (endpoint === "openai-video") return m.endpoint_video();
@@ -994,6 +996,9 @@ function exampleText(endpoint: PortalEndpointType, origin: string, model: string
   }
   if (endpoint === "openai-response") {
     return requestExample("POST", `${origin}/v1/responses`, auth, body({ model, input: "Hello" }));
+  }
+  if (endpoint === "openai-embedding") {
+    return requestExample("POST", `${origin}/v1/embeddings`, auth, body({ model, input: "Hello" }));
   }
   if (endpoint === "openai-image") {
     return requestExample("POST", `${origin}/v1/images/generations`, auth, body({ model, prompt: "A lighthouse" }));

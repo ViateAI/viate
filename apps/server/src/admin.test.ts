@@ -1697,13 +1697,60 @@ describe("admin connection models", () => {
     });
     assert.equal(missing.statusCode, 404);
 
-    const synced = await authed(app, session, {
+    const syncedOverride = await authed(app, session, {
       method: "PUT",
       url: `/api/admin/connections/${id}/models/gpt-4o/endpoints`,
-      payload: { endpointTypes: ["openai-audio"] },
+      payload: { endpointTypes: ["openai-embedding"] },
     });
-    assert.equal(synced.statusCode, 400);
-    assert.equal(synced.json().error.message, "synced model endpoints cannot be changed");
+    assert.equal(syncedOverride.statusCode, 200);
+    assert.deepEqual(
+      syncedOverride.json().models.find((model: { id: string }) => model.id === "gpt-4o")?.endpointTypes,
+      ["openai-embedding"],
+    );
+    assert.deepEqual(
+      store.listPublicCatalog().data.find((model) => model.id === "gpt-4o")?.supported_endpoint_types,
+      ["openai-embedding"],
+    );
+    const resynced = await authed(app, session, {
+      method: "POST",
+      url: `/api/admin/connections/${id}/models/sync`,
+    });
+    assert.equal(resynced.statusCode, 200);
+    assert.deepEqual(
+      resynced.json().models.find((model: { id: string }) => model.id === "gpt-4o")?.endpointTypes,
+      ["openai-embedding"],
+    );
+    const unauthReset = await app.inject({
+      method: "DELETE",
+      url: `/api/admin/connections/${id}/models/gpt-4o/endpoints`,
+      headers: originHeaders(),
+    });
+    assert.equal(unauthReset.statusCode, 401);
+    const noCsrfReset = await app.inject({
+      method: "DELETE",
+      url: `/api/admin/connections/${id}/models/gpt-4o/endpoints`,
+      headers: { ...originHeaders(), cookie: session.cookie },
+    });
+    assert.equal(noCsrfReset.statusCode, 403);
+    const customReset = await authed(app, session, {
+      method: "DELETE",
+      url: endpointUrl,
+    });
+    assert.equal(customReset.statusCode, 400);
+    const missingReset = await authed(app, session, {
+      method: "DELETE",
+      url: `/api/admin/connections/${id}/models/${encodeURIComponent("missing model")}/endpoints`,
+    });
+    assert.equal(missingReset.statusCode, 404);
+    const resetSynced = await authed(app, session, {
+      method: "DELETE",
+      url: `/api/admin/connections/${id}/models/gpt-4o/endpoints`,
+    });
+    assert.equal(resetSynced.statusCode, 200);
+    assert.equal(
+      "endpointTypes" in (resetSynced.json().models.find((model: { id: string }) => model.id === "gpt-4o") ?? {}),
+      false,
+    );
     assert.equal(
       store.getConnectionModels(id).models.find((model) => model.id === "gpt-4o")?.enabled,
       true,

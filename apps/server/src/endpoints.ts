@@ -3,6 +3,7 @@ import type { ProviderHandler } from "@viateai/sdk";
 export const VIATE_PUBLIC_ENDPOINT_TYPES = [
   "openai",
   "openai-response",
+  "openai-embedding",
   "openai-image",
   "openai-audio",
   "openai-video",
@@ -35,6 +36,9 @@ export function deriveDefaultEndpointTypes(provider: ProviderHandler | undefined
     return filterPublicEndpointTypes(general);
   }
   const media: ProxyEndpointType[] = [];
+  if (typeof provider.embeddings === "function") {
+    media.push("openai-embedding");
+  }
   if (typeof provider.imageGenerations === "function" || typeof provider.imageEdits === "function") {
     media.push("openai-image");
   }
@@ -55,6 +59,7 @@ export function deriveDefaultEndpointTypes(provider: ProviderHandler | undefined
 const ENDPOINT_TYPE_BY_ID: Record<string, ProxyEndpointType> = {
   openai: "openai",
   "openai-response": "openai-response",
+  "openai-embedding": "openai-embedding",
   "openai-image": "openai-image",
   "openai-audio": "openai-audio",
   "openai-video": "openai-video",

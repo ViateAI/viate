@@ -1051,13 +1051,14 @@ export class AdminStore {
       syncedAt,
       models: rows.map((row) => {
         const inputModalities = readStoredInputModalities(row.input_modalities);
+        const endpointTypes = readStoredEndpointTypes(row.endpoint_types);
         return {
           id: row.model_id,
           name: row.name,
           enabled: row.enabled === 1,
           custom: row.custom === 1,
           ...(typeof row.context_length === "number" ? { contextLength: row.context_length } : {}),
-          ...(row.custom === 1 ? { endpointTypes: readStoredEndpointTypes(row.endpoint_types) } : {}),
+          ...(row.custom === 1 || (endpointTypes && endpointTypes.length > 0) ? { endpointTypes } : {}),
           ...(inputModalities ? { inputModalities } : {}),
         };
       }),
@@ -1096,6 +1097,7 @@ export class AdminStore {
       }
       seen.add(modelId);
       const prior = previous.get(modelId);
+      const priorEndpoints = prior ? readStoredEndpointTypes(prior.endpoint_types) : null;
       const context =
         typeof model.context_length === "number" && Number.isFinite(model.context_length) && model.context_length > 0
           ? Math.trunc(model.context_length)
@@ -1107,7 +1109,7 @@ export class AdminStore {
         enabled: prior ? prior.enabled === 1 : true,
         custom: false,
         syncedAt,
-        endpointTypes: null,
+        endpointTypes: priorEndpoints && priorEndpoints.length > 0 ? priorEndpoints : null,
         inputModalities: inputModalities.length > 0 ? inputModalities : null,
         ...(context ? { contextLength: context } : {}),
       });
@@ -1199,13 +1201,27 @@ export class AdminStore {
     if (!row) {
       throw Object.assign(new Error("model not found"), { statusCode: 404 });
     }
-    if (row.custom !== 1) {
-      throw Object.assign(new Error("synced model endpoints cannot be changed"), { statusCode: 400 });
-    }
     const types = parseRequiredEndpointTypes(endpointTypes);
     this.db
       .prepare("UPDATE connection_models SET endpoint_types = ? WHERE connection_id = ? AND model_id = ?")
       .run(JSON.stringify(types), id, modelId);
+    return this.getConnectionModels(id);
+  }
+
+  clearConnectionModelEndpointTypes(id: string, modelId: string): ConnectionModelCatalog {
+    this.requireRow(id);
+    const row = this.db
+      .prepare("SELECT custom FROM connection_models WHERE connection_id = ? AND model_id = ?")
+      .get(id, modelId) as { custom: number } | undefined;
+    if (!row) {
+      throw Object.assign(new Error("model not found"), { statusCode: 404 });
+    }
+    if (row.custom === 1) {
+      throw Object.assign(new Error("custom model requires endpoint types"), { statusCode: 400 });
+    }
+    this.db
+      .prepare("UPDATE connection_models SET endpoint_types = NULL WHERE connection_id = ? AND model_id = ?")
+      .run(id, modelId);
     return this.getConnectionModels(id);
   }
 
@@ -1327,7 +1343,7 @@ export class AdminStore {
         credentials: JSON.parse(decryptSecret(this.key, row.credentials_enc)) as unknown,
         settings: readStoredSettings(row.settings) ?? {},
         custom,
-        endpointTypes: custom ? readStoredEndpointTypes(row.endpoint_types) : null,
+        endpointTypes: readStoredEndpointTypes(row.endpoint_types),
       };
     });
   }
@@ -1896,7 +1912,7 @@ export class AdminStore {
   private endpointTypesForMembers(members: PublishedMember[]): ProxyEndpointType[] {
     const seen: Record<string, true> = {};
     for (const member of members) {
-      const own = member.custom && member.endpointTypes && member.endpointTypes.length > 0
+      const own = member.endpointTypes && member.endpointTypes.length > 0
         ? member.endpointTypes
         : this.getAdvertisedEndpointTypes(member.providerId);
       for (const type of own) {

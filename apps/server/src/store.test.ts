@@ -391,10 +391,11 @@ describe("AdminStore connection models", () => {
       enabled: false,
       custom: false,
       contextLength: 200000,
+      endpointTypes: ["openai-audio"],
     });
     assert.equal(converted.models.find((model) => model.id === "gpt-4o")?.name, "GPT-4o upstream");
     assert.equal(converted.models.find((model) => model.id === "gpt-4o")?.custom, false);
-    assert.equal("endpointTypes" in (converted.models.find((model) => model.id === "o3") ?? {}), false);
+    assert.deepEqual(converted.models.find((model) => model.id === "o3")?.endpointTypes, ["openai-audio"]);
     assert.equal(converted.models.find((model) => model.id === "grok-voice-transcribe-2.0")?.custom, true);
     assert.equal(converted.models.find((model) => model.id === "grok-voice-transcribe-2.0")?.enabled, false);
     assert.deepEqual(converted.models.find((model) => model.id === "grok-voice-transcribe-2.0")?.endpointTypes, [
@@ -402,10 +403,27 @@ describe("AdminStore connection models", () => {
       "openai-audio",
     ]);
 
+    const syncedOverride = store.setConnectionModelEndpointTypes(connection.id, "gpt-4o", ["openai-embedding"]);
+    assert.deepEqual(syncedOverride.models.find((model) => model.id === "gpt-4o")?.endpointTypes, [
+      "openai-embedding",
+    ]);
+    assert.equal(syncedOverride.models.find((model) => model.id === "gpt-4o")?.custom, false);
+    const resyncedWithOverride = store.replaceConnectionModels(connection.id, [
+      { id: "gpt-4o", name: "GPT-4o upstream" },
+      { id: "o3" },
+    ]);
+    assert.deepEqual(resyncedWithOverride.models.find((model) => model.id === "gpt-4o")?.endpointTypes, [
+      "openai-embedding",
+    ]);
+    const clearedOverride = store.clearConnectionModelEndpointTypes(connection.id, "gpt-4o");
+    assert.equal("endpointTypes" in (clearedOverride.models.find((model) => model.id === "gpt-4o") ?? {}), false);
     assert.throws(
-      () => store.setConnectionModelEndpointTypes(connection.id, "gpt-4o", ["openai-audio"]),
-      (error: unknown) =>
-        statusOf(error) === 400 && error instanceof Error && /synced model endpoints cannot be changed/.test(error.message),
+      () => store.clearConnectionModelEndpointTypes(connection.id, "missing-model"),
+      (error: unknown) => statusOf(error) === 404,
+    );
+    assert.throws(
+      () => store.clearConnectionModelEndpointTypes(connection.id, "plain"),
+      (error: unknown) => statusOf(error) === 400 && error instanceof Error && /custom model requires endpoint types/.test(error.message),
     );
     assert.equal(store.getConnectionModels(connection.id).models.find((model) => model.id === "gpt-4o")?.name, "GPT-4o upstream");
     assert.throws(
@@ -617,7 +635,13 @@ describe("AdminStore public catalog proxy fields", () => {
       const adoptedRow = adopted.models.find((model) => model.id === "adopted");
       assert.equal(adoptedRow?.custom, false);
       assert.equal(adoptedRow?.name, "Adopted");
-      assert.equal("endpointTypes" in (adoptedRow ?? {}), false);
+      assert.deepEqual(adoptedRow?.endpointTypes, ["openai-audio"]);
+      assert.deepEqual(
+        reopened.listPublicCatalog().data.find((model) => model.id === "adopted")?.supported_endpoint_types,
+        ["openai-audio"],
+      );
+      const resetAdopted = reopened.clearConnectionModelEndpointTypes(connection.id, "adopted");
+      assert.equal("endpointTypes" in (resetAdopted.models.find((model) => model.id === "adopted") ?? {}), false);
       assert.deepEqual(
         reopened.listPublicCatalog().data.find((model) => model.id === "adopted")?.supported_endpoint_types,
         ["openai-response"],
