@@ -870,16 +870,89 @@ textarea {
 }
 
 .model-checklist {
-  max-height: 280px;
+  max-height: min(240px, 32dvh);
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 4px 12px;
+  padding: 4px;
 }
 
 .model-checklist .toggle {
   width: 100%;
   align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
+.channel-form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.channel-form-row.channel-form-identity {
+  grid-template-columns: minmax(0, 1fr) 88px;
+}
+
+@media (min-width: 520px) {
+  .channel-form-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .channel-form-row.channel-form-identity {
+    grid-template-columns: minmax(0, 1.5fr) minmax(96px, 0.5fr);
+  }
+}
+
+@media (max-width: 519px) {
+  .model-checklist {
+    max-height: min(210px, 28dvh);
+  }
+}
+
+.channel-checklist-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.channel-checklist-bar .row-actions {
+  gap: 4px;
+  margin-inline-start: -8px;
+}
+
+.channel-checklist-bar button.ghost {
+  min-height: 32px;
+  padding: 0 8px;
+}
+
+.channel-binding-row {
+  padding: 6px 8px;
+  min-height: 36px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.channel-binding-row:hover {
+  background: var(--accent);
+}
+
+.channel-binding-row input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.channel-binding-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.channel-binding-model {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
@@ -1355,6 +1428,15 @@ body:has(.edit-dialog[open]) { overflow: hidden; }
 .edit-discard { display: grid; gap: 8px; }
 .edit-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .edit-dialog .row-actions[hidden] { display: none; }
+.edit-dialog > form > .row-actions {
+  position: sticky;
+  bottom: -20px;
+  margin: 4px -20px -20px;
+  padding: 12px 20px 20px;
+  background: var(--background);
+  border-top: 1px solid var(--border);
+  z-index: 1;
+}
 .edit-dialog button { min-height: 44px; }
 
 .empty {

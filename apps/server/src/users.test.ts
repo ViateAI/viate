@@ -643,7 +643,7 @@ describe("customer admin and portal HTTP", { concurrency: false }, () => {
     const granted = store.createChannel({
       name: "Granted",
       ratio: "2",
-      rule: { kind: "models", modelIds: ["portal-only"] },
+      rule: { kind: "models", bindings: [{ providerId: "openai", modelId: "portal-only" }] },
     });
     const hidden = store.createChannel({ name: "Other", ratio: "3", rule: { kind: "all" } });
     store.setUserChannels(user.id, [granted.id]);

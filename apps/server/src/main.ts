@@ -15,7 +15,7 @@ if (process.env.VIATE_ADMIN_PASSWORD || process.env.VIATE_ADMIN_EMAIL || process
 }
 const plugins = new PluginRuntime({ manager, log: app.log });
 const loaded = await plugins.reload();
-const store = await AdminStore.open(config.dataDir);
+const store = await AdminStore.open(config.dataDir, { providers: plugins.providers });
 if (!store.hasActiveAdmin()) {
   app.log.info("no active account has an administrator grant; see administrator access in README.md");
 }

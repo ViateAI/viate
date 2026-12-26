@@ -189,7 +189,7 @@ describe("channel deletion and usage counts", { concurrency: false }, () => {
       method: "POST",
       url: "/api/admin/channels",
       headers: csrfHeaders(admin),
-      payload: { name: "Cheap", ratio: "0.5", rule: { kind: "models", modelIds: ["gpt-4o"] } },
+      payload: { name: "Cheap", ratio: "0.5", rule: { kind: "models", bindings: [{ providerId: "openai", modelId: "gpt-4o" }] } },
     });
     assert.equal(created.statusCode, 200);
     const channelId = created.json().channel.id as string;

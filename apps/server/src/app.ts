@@ -118,6 +118,8 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
     runtime?.providers ?? new Map((options.providers ?? []).map((provider) => [provider.id, provider]));
   if (store) {
     store.setDefaultEndpointTypesResolver((providerId) => deriveDefaultEndpointTypes(providers.get(providerId)));
+    store.setProviderLookup((providerId) => providers.get(providerId));
+    store.reconcileLegacyChannelRules();
   }
   const subscriptions = store
     ? createSubscriptionScheduler({ store, providers, log: app.log })
@@ -151,6 +153,7 @@ export async function registerApp(app: App, options: Omit<BuildAppOptions, "logg
   }
   if (runtime) {
     runtime.subscribe(() => {
+      store?.reconcileLegacyChannelRules();
       keepalive?.reconcile();
       subscriptions?.reconcile();
     });

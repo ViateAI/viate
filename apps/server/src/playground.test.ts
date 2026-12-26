@@ -193,8 +193,8 @@ describe("portal playground", () => {
     const store = await AdminStore.open(dataDir);
     const user = store.createUser({ email: "channel@example.com", name: "Channel", password: "password1" });
     store.grantUsd(user.id, "1.00");
-    const alpha = store.createChannel({ name: "Alpha", ratio: "1", rule: { kind: "models", modelIds: ["alpha"] } });
-    const beta = store.createChannel({ name: "Beta", ratio: "1", rule: { kind: "models", modelIds: ["beta"] } });
+    const alpha = store.createChannel({ name: "Alpha", ratio: "1", rule: { kind: "models", bindings: [{ providerId: "openai-compatible", modelId: "alpha" }] } });
+    const beta = store.createChannel({ name: "Beta", ratio: "1", rule: { kind: "models", bindings: [{ providerId: "openai-compatible", modelId: "beta" }] } });
     store.setUserChannels(user.id, [alpha.id, beta.id]);
     const keyAlpha = store.createApiKey("alpha", user.id, alpha.id);
     const keyBeta = store.createApiKey("beta", user.id, beta.id);

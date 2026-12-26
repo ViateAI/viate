@@ -268,7 +268,7 @@ describe("Google Interactions native routes and governance", () => {
     const allowedChannel = store.createChannel({
       name: "AliasOnly",
       ratio: "1",
-      rule: { kind: "models", modelIds: ["neon-alias"] },
+      rule: { kind: "models", bindings: [{ providerId: "google-ai-ultra", modelId: "neon-alias" }] },
     });
     const richUser = store.createUser({ email: "rich@example.com", name: "Rich", password: "password1" });
     store.grantUsd(richUser.id, "10");

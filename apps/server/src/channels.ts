@@ -1,9 +1,27 @@
+import type { ResolvedConnectionUpstream } from "./upstream.js";
+
+export type ChannelModelBinding = {
+  providerId: string;
+  upstreamId?: string;
+  modelId: string;
+};
+
+export type ChannelSourceSpec = {
+  providerId: string;
+  upstreamId?: string;
+};
+
 export type ChannelModelRule =
   | { kind: "all" }
   | {
       kind: "models";
-      modelIds: string[];
+      bindings: ChannelModelBinding[];
+      unmatchedModelIds?: string[];
     };
+
+export type ChannelModelAccess =
+  | { allowed: false }
+  | { allowed: true; sources: readonly ChannelSourceSpec[] | null };
 
 export type LegacyChannelMatch = {
   kind: "match";
@@ -51,8 +69,11 @@ export function formatChannelRatio(numerator: number, denominator: number): stri
   return fraction ? `${whole.toString()}.${fraction}` : whole.toString();
 }
 
-export function parseChannelRule(value: unknown): ChannelModelRule {
-  if (!value || typeof value !== "object") {
+export function parseChannelRule(
+  value: unknown,
+  options?: { allowUnmatched?: boolean },
+): ChannelModelRule {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
   }
   const record = value as Record<string, unknown>;
@@ -62,14 +83,26 @@ export function parseChannelRule(value: unknown): ChannelModelRule {
   if (record.kind !== "models") {
     throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
   }
-  if (!Array.isArray(record.modelIds)) {
+  if (!Array.isArray(record.bindings)) {
     throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
   }
-  const modelIds = normalizeModelIds(record.modelIds, true);
-  if (modelIds.length === 0) {
+  const bindings = normalizeChannelBindings(record.bindings, true);
+  let unmatchedModelIds: string[] = [];
+  if (record.unmatchedModelIds !== undefined) {
+    if (!Array.isArray(record.unmatchedModelIds)) {
+      throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+    }
+    unmatchedModelIds = normalizeModelIds(record.unmatchedModelIds, true);
+    if (unmatchedModelIds.length > 0 && !options?.allowUnmatched) {
+      throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+    }
+  }
+  if (bindings.length === 0 && unmatchedModelIds.length === 0) {
     throw Object.assign(new Error("rule is empty"), { statusCode: 400 });
   }
-  return { kind: "models", modelIds };
+  return unmatchedModelIds.length > 0
+    ? { kind: "models", bindings, unmatchedModelIds }
+    : { kind: "models", bindings };
 }
 
 export function readLegacyChannelMatch(value: unknown): LegacyChannelMatch | null {
@@ -90,15 +123,163 @@ export function readLegacyChannelMatch(value: unknown): LegacyChannelMatch | nul
   };
 }
 
-export function legacyMatchModelIds(
+export function legacyMatchBindings(
   rule: LegacyChannelMatch,
-  models: readonly { id: string; providerIds: readonly string[]; endpointTypes: readonly string[] }[],
-): string[] {
-  return models.filter((model) => legacyChannelMatches(rule, model)).map((model) => model.id).sort();
+  candidates: readonly {
+    providerId: string;
+    upstreamId?: string;
+    modelId: string;
+    endpointTypes: readonly string[];
+  }[],
+): ChannelModelBinding[] {
+  const matched: ChannelModelBinding[] = [];
+  for (const candidate of candidates) {
+    if (
+      legacyChannelMatches(rule, {
+        id: candidate.modelId,
+        providerIds: [candidate.providerId],
+        endpointTypes: candidate.endpointTypes,
+      })
+    ) {
+      matched.push({
+        providerId: candidate.providerId,
+        ...(candidate.upstreamId !== undefined ? { upstreamId: candidate.upstreamId } : {}),
+        modelId: candidate.modelId,
+      });
+    }
+  }
+  return normalizeChannelBindings(matched, false);
+}
+
+export function channelAccessForModel(rule: ChannelModelRule, modelId: string): ChannelModelAccess {
+  if (rule.kind === "all") {
+    return { allowed: true, sources: null };
+  }
+  const sources: ChannelSourceSpec[] = [];
+  const seen = new Set<string>();
+  for (const binding of rule.bindings) {
+    if (binding.modelId !== modelId) {
+      continue;
+    }
+    const key = channelSourceKey(binding);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    sources.push(
+      binding.upstreamId !== undefined
+        ? { providerId: binding.providerId, upstreamId: binding.upstreamId }
+        : { providerId: binding.providerId },
+    );
+  }
+  if (sources.length === 0) {
+    return { allowed: false };
+  }
+  return { allowed: true, sources };
+}
+
+export function memberMatchesChannelSource(
+  member: { providerId: string; upstream?: ResolvedConnectionUpstream },
+  source: ChannelSourceSpec,
+): boolean {
+  if (member.providerId !== source.providerId) {
+    return false;
+  }
+  const upstream = member.upstream ?? { kind: "provider" };
+  if (upstream.kind === "unresolved") {
+    return false;
+  }
+  if (upstream.kind === "upstream") {
+    return source.upstreamId !== undefined && source.upstreamId === upstream.upstreamId;
+  }
+  return source.upstreamId === undefined;
+}
+
+export function memberMatchesChannelSources(
+  member: { providerId: string; upstream?: ResolvedConnectionUpstream },
+  sources: readonly ChannelSourceSpec[] | null,
+): boolean {
+  if (sources === null) {
+    return true;
+  }
+  return sources.some((source) => memberMatchesChannelSource(member, source));
 }
 
 export function channelMatchesModel(rule: ChannelModelRule, modelId: string): boolean {
-  return rule.kind === "all" || rule.modelIds.includes(modelId);
+  return channelAccessForModel(rule, modelId).allowed;
+}
+
+export function channelSourceKey(source: ChannelSourceSpec): string {
+  return `${source.providerId}\u0000${source.upstreamId ?? ""}`;
+}
+
+export function channelBindingKey(binding: ChannelModelBinding): string {
+  return `${binding.providerId}\u0000${binding.upstreamId ?? ""}\u0000${binding.modelId}`;
+}
+
+export function normalizeChannelBindings(value: readonly unknown[], strict: boolean): ChannelModelBinding[] {
+  const bindings: ChannelModelBinding[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      if (strict) {
+        throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+      }
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.providerId !== "string" || typeof record.modelId !== "string") {
+      if (strict) {
+        throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+      }
+      continue;
+    }
+    const providerId = record.providerId.trim();
+    const modelId = record.modelId.trim();
+    if (!isValidModelId(providerId) || !isValidModelId(modelId)) {
+      if (strict) {
+        throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+      }
+      continue;
+    }
+    let upstreamId: string | undefined;
+    if (record.upstreamId !== undefined && record.upstreamId !== null) {
+      if (typeof record.upstreamId !== "string") {
+        if (strict) {
+          throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+        }
+        continue;
+      }
+      const trimmedUpstream = record.upstreamId.trim();
+      if (!isValidModelId(trimmedUpstream)) {
+        if (strict) {
+          throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+        }
+        continue;
+      }
+      upstreamId = trimmedUpstream;
+    }
+    const normalized: ChannelModelBinding =
+      upstreamId !== undefined ? { providerId, upstreamId, modelId } : { providerId, modelId };
+    const key = channelBindingKey(normalized);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    bindings.push(normalized);
+  }
+  bindings.sort((left, right) => {
+    if (left.modelId !== right.modelId) {
+      return left.modelId < right.modelId ? -1 : 1;
+    }
+    if (left.providerId !== right.providerId) {
+      return left.providerId < right.providerId ? -1 : 1;
+    }
+    const leftUpstream = left.upstreamId ?? "";
+    const rightUpstream = right.upstreamId ?? "";
+    return leftUpstream < rightUpstream ? -1 : leftUpstream > rightUpstream ? 1 : 0;
+  });
+  return bindings;
 }
 
 export function applyChannelRatio(charge: bigint, numerator: number, denominator: number): bigint {
@@ -119,7 +300,7 @@ export function isValidModelId(trimmed: string): boolean {
 
 export function normalizeModelIds(value: readonly unknown[], strict: boolean): string[] {
   const ids: string[] = [];
-  const seen: Record<string, true> = {};
+  const seen = new Set<string>();
   for (const item of value) {
     if (typeof item !== "string") {
       if (strict) {
@@ -134,10 +315,10 @@ export function normalizeModelIds(value: readonly unknown[], strict: boolean): s
       }
       continue;
     }
-    if (seen[trimmed]) {
+    if (seen.has(trimmed)) {
       continue;
     }
-    seen[trimmed] = true;
+    seen.add(trimmed);
     ids.push(trimmed);
   }
   ids.sort();

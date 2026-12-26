@@ -116,6 +116,7 @@
   "label_password": "Password",
   "label_plugin_source": "Plugin source",
   "label_provider": "Provider",
+  "label_upstream_provider": "Upstream provider",
   "label_ratio": "Ratio",
   "label_reason": "Reason",
   "label_reset_password": "Reset password",
@@ -146,6 +147,7 @@
   "status_not_reported": "not reported",
   "status_ok": "ok",
   "status_orphan": "orphan",
+  "status_upstream_unresolved": "upstream unresolved",
   "status_pending": "pending",
   "status_not_applied": "not applied",
   "status_sign_in_again": "sign in again",
@@ -538,13 +540,15 @@
   "channels_error_delete_network": "Delete failed. Check your network or server status and try again.",
   "channels_edit": "Edit channel",
   "channels_empty": "No channels yet.",
-  "channels_filter_keeps": "Filters this list. The channel keeps every selected model.",
+  "channels_filter_keeps": "Filters this list only. Select shown and Clear shown apply only to visible provider-model pairs; hidden selections stay intact.",
   "channels_filter_placeholder": "model id",
-  "channels_hint": "A channel sets the price multiplier and the published models a key can call. A selected list does not pick up models published later.",
+  "channels_hint": "A channel sets the price multiplier and the provider-model pairs a key can call. A selected list does not pick up providers or models published later.",
   "channels_loading": "Loading channels…",
   "channels_loading_models": "Loading models…",
   "channels_no_match": "No published models match.",
   "channels_not_published": "not published",
+  "channels_unmatched_legacy": "no registered source · blocked",
+  "channels_selected_count": "{count: number} selected",
   "channels_published_models": "Published models",
   "channels_rule_all": "All published models, including ones published later.",
   "channels_saved": "Channel saved.",
@@ -567,6 +571,26 @@
       "match": {
         "countPlural=one": "{count: number} model",
         "countPlural=other": "{count: number} models"
+      }
+    }
+  ],
+  "count_rule_bindings": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count: number} provider-model binding",
+        "countPlural=other": "{count: number} provider-model bindings"
+      }
+    }
+  ],
+  "count_rule_unmatched": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count: number} unmatched legacy entry",
+        "countPlural=other": "{count: number} unmatched legacy entries"
       }
     }
   ],

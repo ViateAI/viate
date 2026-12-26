@@ -130,8 +130,11 @@ describe("model alias routing", () => {
     publish(store, "beta", "1214");
     store.upsertModelAlias("deepseek-v4.1-flash", "1214");
     store.upsertModelAlias("deepseek flash", "beta/1214");
-    const allowed = channelKey(store, ["deepseek-v4.1-flash", "deepseek flash"]);
-    const blocked = channelKey(store, ["1214"]);
+    const allowed = channelKey(store, [
+      { providerId: "beta", modelId: "deepseek-v4.1-flash" },
+      { providerId: "beta", modelId: "deepseek flash" },
+    ]);
+    const blocked = channelKey(store, [{ providerId: "beta", modelId: "1214" }]);
 
     const listedAllowed = await app.inject({ method: "GET", url: "/v1/models", headers: bearer(allowed) });
     assert.equal(listedAllowed.statusCode, 200);
@@ -255,7 +258,13 @@ describe("model alias routing", () => {
     const channel = store.createChannel({
       name: "Slash Alias",
       ratio: "1",
-      rule: { kind: "models", modelIds: ["alpha/gemini", "unpublished-alias"] },
+      rule: {
+        kind: "models",
+        bindings: [
+          { providerId: "beta", modelId: "alpha/gemini" },
+          { providerId: "beta", modelId: "unpublished-alias" },
+        ],
+      },
     });
     store.setUserChannels(user.id, [channel.id]);
     const secret = store.createApiKey("slash", user.id, channel.id).secret;
@@ -572,21 +581,22 @@ function publish(store: AdminStore, providerId: string, modelId: string): void {
   store.replaceConnectionModels(created.id, [{ id: modelId }]);
 }
 
-function channelKey(store: AdminStore, modelIds: string[]): string {
-  const slug = modelIds.join("-").replaceAll(/\s+/g, "_");
+function channelKey(store: AdminStore, bindings: Array<{ providerId: string; modelId: string }>): string {
+  const label = bindings.map((item) => `${item.providerId}-${item.modelId}`).join("-");
+  const slug = label.replaceAll(/[^a-zA-Z0-9._-]/g, "_");
   const user = store.createUser({
     email: `${slug}@example.com`,
-    name: modelIds.join("-"),
+    name: label,
     password: "password1",
   });
   store.grantUsd(user.id, "10");
   const channel = store.createChannel({
-    name: modelIds.join("-"),
+    name: label,
     ratio: "1",
-    rule: { kind: "models", modelIds },
+    rule: { kind: "models", bindings },
   });
   store.setUserChannels(user.id, [channel.id]);
-  return store.createApiKey(modelIds.join("-"), user.id, channel.id).secret;
+  return store.createApiKey(label, user.id, channel.id).secret;
 }
 
 async function openGateway(

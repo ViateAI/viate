@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { HttpExchange, ProviderConnection, ProviderHandler } from "@viateai/sdk";
 import { resolvePublishedMembers } from "./catalog.js";
+import { memberMatchesChannelSources, type ChannelSourceSpec } from "./channels.js";
 import { redactLogError, type RequestWaitPhase } from "./request-logs.js";
 import type { AdminStore, PublishedMember, RequestAttemptRecord } from "./store.js";
 
@@ -105,18 +106,20 @@ export async function dispatchRouted(
   request: { body: unknown; headers: Record<string, string>; signal: AbortSignal },
   clientAbort: AbortSignal,
   onAuthFailure?: (connectionId: string) => void,
-  allowedProviderIds?: ReadonlySet<string> | null,
+  allowedSources?: ReadonlySet<string> | readonly ChannelSourceSpec[] | null,
   connectionMaxInflight = DEFAULT_CONNECTION_MAX_INFLIGHT,
   trace?: DispatchPhaseTrace,
 ): Promise<RoutedResult> {
   const requestModel = requestModelFromBody(request.body);
   const routeModel = store.resolveModelAlias(requestModel);
   const published = resolvePublishedMembers(store, routeModel, providers.keys());
-  const members = allowedProviderIds
-    ? published.filter((member) => allowedProviderIds.has(member.providerId))
+  const members = allowedSources
+    ? Array.isArray(allowedSources)
+      ? published.filter((member) => memberMatchesChannelSources(member, allowedSources))
+      : published.filter((member) => (allowedSources as ReadonlySet<string>).has(member.providerId))
     : published;
   if (members.length === 0) {
-    if (allowedProviderIds && published.length > 0) {
+    if (allowedSources && published.length > 0) {
       throw new RouteError(403, "provider not available");
     }
     throw new RouteError(404, `unknown model: ${requestModel}`);

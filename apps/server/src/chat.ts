@@ -11,8 +11,15 @@ import {
   type RequestUsage,
 } from "@viateai/sdk";
 import { createDispatchPhaseTrace, dispatchRouted, RouteError } from "./routing.js";
-import { parseRequestModel } from "./catalog.js";
-import { applyChannelRatio, channelMatchesModel, type Channel } from "./channels.js";
+import { parseRequestModel, resolvePublishedMembers } from "./catalog.js";
+import {
+  applyChannelRatio,
+  channelAccessForModel,
+  memberMatchesChannelSources,
+  type Channel,
+  type ChannelModelRule,
+  type ChannelSourceSpec,
+} from "./channels.js";
 import {
   buildAbnormalPhaseLog,
   classifyOutcome,
@@ -332,21 +339,16 @@ async function dispatch(
     if (channel === "denied") {
       throw Object.assign(new Error("channel not available"), { statusCode: 403 });
     }
-    if (channel && options.store) {
-      let channelModel: string | null = null;
-      if (requestedModel) {
-        if (isAlias) {
-          channelModel = requestedModel;
-        } else {
-          const parsed = parseRequestModel(requestedModel, providers.keys());
-          const shadowedByAlias =
-            parsed.kind === "pin" && options.store.resolveModelAlias(parsed.modelId) !== parsed.modelId;
-          channelModel = shadowedByAlias ? requestedModel : parsed.modelId;
-        }
-      }
-      if (channelModel && !channelMatchesModel(channel.rule, channelModel)) {
-        throw Object.assign(new Error("model not available"), { statusCode: 403 });
-      }
+    let allowedSources: readonly ChannelSourceSpec[] | null = null;
+    if (channel && options.store && requestedModel) {
+      allowedSources = resolveChannelRequestSources(
+        options.store,
+        channel.rule,
+        requestedModel,
+        isAlias,
+        effectiveModel ?? requestedModel,
+        providers.keys(),
+      );
     }
     if (channel && billUserId) {
       billedRatioNumerator = channel.ratioNumerator;
@@ -409,7 +411,7 @@ async function dispatch(
       { body: request.body, headers, signal },
       clientAbort.signal,
       options.onUpstreamAuthFailure,
-      null,
+      allowedSources,
       options.connectionMaxInflight,
       trace,
     );
@@ -758,6 +760,116 @@ function clientSecretFrom(
   }
   const match = /^Bearer\s+(\S+)/i.exec(value);
   return match?.[1];
+}
+
+function resolveChannelRequestSources(
+  store: AdminStore,
+  rule: ChannelModelRule,
+  requestedModel: string,
+  isAlias: boolean,
+  effectiveModel: string,
+  loadedProviderIds: Iterable<string>,
+): readonly ChannelSourceSpec[] | null {
+  if (rule.kind === "all") {
+    return null;
+  }
+  const loadedProviders = [...loadedProviderIds];
+  if (isAlias) {
+    const access = channelAccessForModel(rule, requestedModel);
+    if (!access.allowed) {
+      throw Object.assign(new Error("model not available"), { statusCode: 403 });
+    }
+    const allowedSources = access.sources;
+    if (allowedSources !== null) {
+      const published = resolvePublishedMembers(store, effectiveModel, loadedProviders);
+      if (published.length > 0) {
+        if (!published.some((member) => memberMatchesChannelSources(member, allowedSources))) {
+          throw Object.assign(new Error("provider not available"), { statusCode: 403 });
+        }
+      } else {
+        const parsedTarget = parseRequestModel(effectiveModel, loadedProviders);
+        if (
+          parsedTarget.kind === "pin" &&
+          !allowedSources.some((source) => source.providerId === parsedTarget.providerId) &&
+          !store.hasRegisteredModelForSources(effectiveModel, allowedSources)
+        ) {
+          throw Object.assign(new Error("provider not available"), { statusCode: 403 });
+        }
+      }
+    }
+    return allowedSources;
+  }
+
+  const parsed = parseRequestModel(requestedModel, loadedProviders);
+  if (parsed.kind === "aggregate") {
+    const access = channelAccessForModel(rule, parsed.modelId);
+    if (!access.allowed) {
+      throw Object.assign(new Error("model not available"), { statusCode: 403 });
+    }
+    const allowedSources = access.sources;
+    if (allowedSources !== null) {
+      const published = resolvePublishedMembers(store, requestedModel, loadedProviders);
+      if (published.length > 0 && !published.some((member) => memberMatchesChannelSources(member, allowedSources))) {
+        throw Object.assign(new Error("provider not available"), { statusCode: 403 });
+      }
+    }
+    return allowedSources;
+  }
+
+  const shadowedByAlias = store.resolveModelAlias(parsed.modelId) !== parsed.modelId;
+  const pinnedPublished = store.listPublishedMembers({
+    providerId: parsed.providerId,
+    modelId: parsed.modelId,
+  });
+  const literalPublished =
+    pinnedPublished.length > 0 ? [] : store.listPublishedMembers({ modelId: requestedModel });
+  const pinnedAccess = shadowedByAlias
+    ? ({ allowed: false } as const)
+    : channelAccessForModel(rule, parsed.modelId);
+  const literalAccess = channelAccessForModel(rule, requestedModel);
+
+  if (pinnedPublished.length > 0) {
+    if (!pinnedAccess.allowed) {
+      throw Object.assign(new Error("model not available"), { statusCode: 403 });
+    }
+    if (
+      pinnedAccess.sources !== null &&
+      !pinnedPublished.some((member) => memberMatchesChannelSources(member, pinnedAccess.sources))
+    ) {
+      throw Object.assign(new Error("provider not available"), { statusCode: 403 });
+    }
+    return pinnedAccess.sources;
+  }
+
+  if (literalPublished.length > 0) {
+    if (!literalAccess.allowed) {
+      throw Object.assign(new Error("model not available"), { statusCode: 403 });
+    }
+    if (
+      literalAccess.sources !== null &&
+      !literalPublished.some((member) => memberMatchesChannelSources(member, literalAccess.sources))
+    ) {
+      throw Object.assign(new Error("provider not available"), { statusCode: 403 });
+    }
+    return literalAccess.sources;
+  }
+
+  if (pinnedAccess.allowed) {
+    if (
+      pinnedAccess.sources !== null &&
+      !pinnedAccess.sources.some((source) => source.providerId === parsed.providerId)
+    ) {
+      if (literalAccess.allowed) {
+        return literalAccess.sources;
+      }
+      throw Object.assign(new Error("provider not available"), { statusCode: 403 });
+    }
+    return pinnedAccess.sources;
+  }
+  if (literalAccess.allowed) {
+    return literalAccess.sources;
+  }
+  throw Object.assign(new Error("model not available"), { statusCode: 403 });
 }
 
 function keyChannel(store: AdminStore | undefined, apiKey: StoredApiKey | null): Channel | null | "denied" {

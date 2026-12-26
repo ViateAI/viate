@@ -2,7 +2,12 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { MODEL_INPUT_MODALITIES, normalizeInputModalities, type ModelInputModality } from "@viateai/sdk";
+import {
+  MODEL_INPUT_MODALITIES,
+  normalizeInputModalities,
+  type ModelInputModality,
+  type ProviderHandler,
+} from "@viateai/sdk";
 import {
   filterPublicEndpointTypes,
   parseAdvertisedEndpointTypes,
@@ -15,16 +20,26 @@ import { canonicalEmail, hashPassword, verifyPassword } from "./passwords.js";
 import { createUserRow, migrateAdminGrants, normalizeName, normalizePassword } from "./accounts.js";
 import {
   applyChannelRatio,
-  channelMatchesModel,
+  channelSourceKey,
   formatChannelRatio,
   isValidModelId,
-  legacyMatchModelIds,
+  legacyMatchBindings,
+  memberMatchesChannelSources,
+  normalizeChannelBindings,
   normalizeModelIds,
   parseChannelRatio,
+  parseChannelRule,
   readLegacyChannelMatch,
   type Channel,
+  type ChannelModelBinding,
   type ChannelModelRule,
+  type ChannelSourceSpec,
 } from "./channels.js";
+import {
+  providerUsesUpstreamIdentity,
+  resolveConnectionUpstream,
+  type ResolvedConnectionUpstream,
+} from "./upstream.js";
 import { formatCents } from "./epay.js";
 import {
   asNano,
@@ -82,6 +97,9 @@ export type StoredConnection = {
   createdAt: string;
   updatedAt: string;
   settings: Record<string, unknown> | null;
+  upstreamId?: string | null;
+  upstreamLabel?: string | null;
+  upstreamStatus?: "provider" | "upstream" | "unresolved";
 };
 
 export type StoredModel = {
@@ -408,6 +426,7 @@ export type PublishedMember = {
   createdAt: string;
   credentials: unknown;
   settings: Record<string, unknown>;
+  upstream?: ResolvedConnectionUpstream;
   custom?: boolean;
   endpointTypes?: ProxyEndpointType[] | null;
 };
@@ -433,6 +452,9 @@ export type AdminPublishedConnection = {
   displayLabel: string;
   modelEnabled: boolean;
   keepaliveStatus: KeepaliveStatus;
+  upstreamId?: string | null;
+  upstreamLabel?: string | null;
+  upstreamStatus?: "provider" | "upstream" | "unresolved";
 };
 
 export type AdminPublishedProvider = {
@@ -441,10 +463,17 @@ export type AdminPublishedProvider = {
   connections: AdminPublishedConnection[];
 };
 
+export type AdminChannelSource = {
+  providerId: string;
+  upstreamId?: string;
+  label: string;
+};
+
 export type AdminPublishedModel = {
   publicId: string;
   ownedBy: string;
   providers: AdminPublishedProvider[];
+  channelSources: AdminChannelSource[];
   inputModalities: ModelInputModality[];
   inputModalitiesOverridden: boolean;
 };
@@ -617,6 +646,7 @@ export class AdminStore {
   readonly dataDir: string;
   private readonly credentialsListeners = new Set<(connectionId: string, source: CredentialsChangeSource) => void>();
   private defaultEndpointTypesResolver: ((providerId: string) => ProxyEndpointType[]) | null = null;
+  private providerLookup: ((providerId: string) => ProviderHandler | undefined) | null = null;
 
   private constructor(db: DatabaseSync, key: Buffer, dataDir: string) {
     this.db = db;
@@ -624,7 +654,10 @@ export class AdminStore {
     this.dataDir = dataDir;
   }
 
-  static async open(dataDir: string): Promise<AdminStore> {
+  static async open(
+    dataDir: string,
+    options?: { providers?: ReadonlyMap<string, ProviderHandler> | readonly ProviderHandler[] },
+  ): Promise<AdminStore> {
     await mkdir(dataDir, { recursive: true });
     const key = await loadOrCreateCredentialKey(dataDir);
     const db = new DatabaseSync(join(dataDir, "viate.sqlite"));
@@ -795,7 +828,14 @@ export class AdminStore {
     `);
     releaseOutstandingHolds(db);
     const store = new AdminStore(db, key, dataDir);
-    store.freezeLegacyChannelRules();
+    if (options?.providers) {
+      const map =
+        options.providers instanceof Map
+          ? options.providers
+          : new Map((options.providers as readonly ProviderHandler[]).map((provider) => [provider.id, provider]));
+      store.setProviderLookup((providerId) => map.get(providerId));
+    }
+    store.reconcileLegacyChannelRules();
     return store;
   }
 
@@ -1348,6 +1388,9 @@ export class AdminStore {
     }>;
     return rows.map((row) => {
       const custom = row.custom === 1;
+      const credentials = JSON.parse(decryptSecret(this.key, row.credentials_enc)) as unknown;
+      const settings = readStoredSettings(row.settings) ?? {};
+      const upstream = this.resolveUpstreamFor(row.provider_id, row.connection_id, credentials, settings);
       return {
         connectionId: row.connection_id,
         providerId: row.provider_id,
@@ -1358,8 +1401,9 @@ export class AdminStore {
         displayLabel: row.display_label?.trim() || row.connection_id,
         keepaliveStatus: (row.keepalive_status as KeepaliveStatus) || "idle",
         createdAt: row.created_at,
-        credentials: JSON.parse(decryptSecret(this.key, row.credentials_enc)) as unknown,
-        settings: readStoredSettings(row.settings) ?? {},
+        credentials,
+        settings,
+        upstream,
         custom,
         endpointTypes: readStoredEndpointTypes(row.endpoint_types),
       };
@@ -1368,6 +1412,7 @@ export class AdminStore {
 
   listPublicCatalog(providerIds?: readonly string[] | null): { object: "list"; data: PublicModel[] } {
     let members = this.listPublishedMembers();
+    const unfiltered = !providerIds;
     if (providerIds) {
       const allowed = new Set(providerIds);
       members = members.filter((member) => allowed.has(member.providerId));
@@ -1379,7 +1424,7 @@ export class AdminStore {
       if (aliasByName.has(modelId)) {
         continue;
       }
-      entries.set(modelId, this.toPublicModel(modelId, modelMembers));
+      entries.set(modelId, this.toPublicModel(modelId, modelMembers, unfiltered));
     }
     for (const [alias, target] of aliasByName) {
       const targetMembers = resolveAliasTargetMembers(target, members, grouped);
@@ -1389,6 +1434,43 @@ export class AdminStore {
     }
     const data = [...entries.keys()].sort().map((id) => entries.get(id)!);
     return { object: "list", data };
+  }
+
+  hasRegisteredModelForSources(modelId: string, sources: readonly ChannelSourceSpec[]): boolean {
+    if (sources.length === 0) {
+      return false;
+    }
+    const providerIds = [...new Set(sources.map((source) => source.providerId))];
+    const placeholders = providerIds.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT c.id, c.provider_id, c.credentials_enc, c.settings
+         FROM connection_models cm
+         INNER JOIN connections c ON c.id = cm.connection_id
+         WHERE cm.model_id = ? AND c.provider_id IN (${placeholders})`,
+      )
+      .all(modelId, ...providerIds) as Array<{
+      id: string;
+      provider_id: string;
+      credentials_enc: string | null;
+      settings: string | null;
+    }>;
+    for (const row of rows) {
+      let credentials: unknown = null;
+      if (row.credentials_enc) {
+        try {
+          credentials = JSON.parse(decryptSecret(this.key, row.credentials_enc)) as unknown;
+        } catch {
+          credentials = null;
+        }
+      }
+      const settings = readStoredSettings(row.settings) ?? {};
+      const upstream = this.resolveUpstreamFor(row.provider_id, row.id, credentials, settings);
+      if (memberMatchesChannelSources({ providerId: row.provider_id, upstream }, sources)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   listChannels(): Channel[] {
@@ -1455,11 +1537,49 @@ export class AdminStore {
   }
 
   listChannelCatalog(channel: Channel): { object: "list"; data: PublicModel[] } {
-    const catalog = this.listPublicCatalog();
-    return {
-      object: "list",
-      data: catalog.data.filter((model) => channelMatchesModel(channel.rule, model.id)),
-    };
+    if (channel.rule.kind === "all") {
+      return this.listPublicCatalog();
+    }
+    const allowedByModel = new Map<string, ChannelSourceSpec[]>();
+    for (const binding of channel.rule.bindings) {
+      let sources = allowedByModel.get(binding.modelId);
+      if (!sources) {
+        sources = [];
+        allowedByModel.set(binding.modelId, sources);
+      }
+      sources.push(
+        binding.upstreamId !== undefined
+          ? { providerId: binding.providerId, upstreamId: binding.upstreamId }
+          : { providerId: binding.providerId },
+      );
+    }
+    if (allowedByModel.size === 0) {
+      return { object: "list", data: [] };
+    }
+    const members = this.listPublishedMembers();
+    const grouped = this.groupPublishedMembers(members);
+    const aliasByName = new Map(this.listModelAliases().map((entry) => [entry.alias, entry.target]));
+    const entries = new Map<string, PublicModel>();
+    for (const [modelId, allowedSources] of allowedByModel) {
+      const aliasTarget = aliasByName.get(modelId);
+      if (aliasTarget !== undefined) {
+        const targetMembers = resolveAliasTargetMembers(aliasTarget, members, grouped).filter((member) =>
+          memberMatchesChannelSources(member, allowedSources),
+        );
+        if (targetMembers.length > 0) {
+          entries.set(modelId, this.toAliasPublicModel(modelId, targetMembers));
+        }
+        continue;
+      }
+      const modelMembers = (grouped.get(modelId) ?? []).filter((member) =>
+        memberMatchesChannelSources(member, allowedSources),
+      );
+      if (modelMembers.length > 0) {
+        entries.set(modelId, this.toPublicModel(modelId, modelMembers, false));
+      }
+    }
+    const data = [...entries.keys()].sort().map((id) => entries.get(id)!);
+    return { object: "list", data };
   }
 
   createChannel(input: { name: string; ratio: string; rule: ChannelModelRule }): Channel {
@@ -1468,31 +1588,64 @@ export class AdminStore {
       throw Object.assign(new Error("name is required"), { statusCode: 400 });
     }
     const ratio = parseChannelRatio(input.ratio);
+    const rule = parseChannelRule(input.rule, { allowUnmatched: false });
+    this.validateChannelBindingsAgainstProviders(rule);
     const id = crypto.randomUUID();
     this.db
       .prepare(
         `INSERT INTO channels (id, name, ratio_numerator, ratio_denominator, model_rule)
          VALUES (?, ?, ?, ?, ?)`,
       )
-      .run(id, name, ratio.numerator, ratio.denominator, JSON.stringify(input.rule));
+      .run(id, name, ratio.numerator, ratio.denominator, JSON.stringify(rule));
     return this.requireChannel(id);
   }
 
   updateChannel(id: string, input: { name: string; ratio: string; rule: ChannelModelRule }): Channel {
-    this.requireChannel(id);
+    const existing = this.requireChannel(id);
     const name = input.name.trim();
     if (!name) {
       throw Object.assign(new Error("name is required"), { statusCode: 400 });
     }
     const ratio = parseChannelRatio(input.ratio);
+    const rule = parseChannelRule(input.rule, { allowUnmatched: true });
+    this.validateChannelBindingsAgainstProviders(rule);
+    if (rule.kind === "models" && rule.unmatchedModelIds && rule.unmatchedModelIds.length > 0) {
+      const existingUnmatched = new Set(
+        existing.rule.kind === "models" ? (existing.rule.unmatchedModelIds ?? []) : [],
+      );
+      for (const modelId of rule.unmatchedModelIds) {
+        if (!existingUnmatched.has(modelId)) {
+          throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+        }
+      }
+    }
     this.db
       .prepare(
         `UPDATE channels
          SET name = ?, ratio_numerator = ?, ratio_denominator = ?, model_rule = ?
          WHERE id = ?`,
       )
-      .run(name, ratio.numerator, ratio.denominator, JSON.stringify(input.rule), id);
+      .run(name, ratio.numerator, ratio.denominator, JSON.stringify(rule), id);
     return this.requireChannel(id);
+  }
+
+  private validateChannelBindingsAgainstProviders(rule: ChannelModelRule): void {
+    if (rule.kind !== "models" || !this.providerLookup) {
+      return;
+    }
+    for (const binding of rule.bindings) {
+      const provider = this.providerLookup(binding.providerId);
+      if (!provider) {
+        continue;
+      }
+      const usesUpstream = providerUsesUpstreamIdentity(provider);
+      if (usesUpstream && binding.upstreamId === undefined) {
+        throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+      }
+      if (!usesUpstream && binding.upstreamId !== undefined) {
+        throw Object.assign(new Error("rule is invalid"), { statusCode: 400 });
+      }
+    }
   }
 
   deleteChannel(id: string): void {
@@ -1513,48 +1666,297 @@ export class AdminStore {
     }
   }
 
-  private freezeLegacyChannelRules(): void {
-    const rows = this.db.prepare("SELECT id, model_rule FROM channels").all() as Array<{
-      id: string;
-      model_rule: string;
-    }>;
-    const update = this.db.prepare("UPDATE channels SET model_rule = ? WHERE id = ?");
-    for (const row of rows) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(row.model_rule) as unknown;
-      } catch {
-        continue;
+  reconcileLegacyChannelRules(): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = this.db.prepare("SELECT id, model_rule FROM channels").all() as Array<{
+        id: string;
+        model_rule: string;
+      }>;
+      const update = this.db.prepare("UPDATE channels SET model_rule = ? WHERE id = ?");
+      let publishedCandidates:
+        | Array<{
+            providerId: string;
+            upstreamId?: string;
+            modelId: string;
+            endpointTypes: ProxyEndpointType[];
+          }>
+        | null = null;
+      type RegisteredConnectionSource = {
+        connectionId: string;
+        providerId: string;
+        upstream: ResolvedConnectionUpstream;
+      };
+      let registeredIndex:
+        | {
+            byModel: Map<string, RegisteredConnectionSource[]>;
+            byProviderModel: Map<string, RegisteredConnectionSource[]>;
+            aliasByName: Map<string, string>;
+          }
+        | null = null;
+
+      const loadPublishedCandidates = () => {
+        if (publishedCandidates) {
+          return publishedCandidates;
+        }
+        const members = this.listPublishedMembers();
+        const grouped = this.groupPublishedMembers(members);
+        const aliasByName = new Map(this.listModelAliases().map((entry) => [entry.alias, entry.target]));
+        const items: Array<{
+          providerId: string;
+          upstreamId?: string;
+          modelId: string;
+          endpointTypes: ProxyEndpointType[];
+        }> = [];
+        const addGroupedMembers = (externalModelId: string, modelMembers: PublishedMember[]) => {
+          const bySource = new Map<string, { spec: ChannelSourceSpec; members: PublishedMember[] }>();
+          for (const member of modelMembers) {
+            const upstream = member.upstream ?? { kind: "provider" };
+            if (upstream.kind === "unresolved") {
+              continue;
+            }
+            const spec: ChannelSourceSpec =
+              upstream.kind === "upstream"
+                ? { providerId: member.providerId, upstreamId: upstream.upstreamId }
+                : { providerId: member.providerId };
+            const key = channelSourceKey(spec);
+            const bucket = bySource.get(key);
+            if (bucket) {
+              bucket.members.push(member);
+            } else {
+              bySource.set(key, { spec, members: [member] });
+            }
+          }
+          for (const { spec, members: sourceMembers } of bySource.values()) {
+            items.push({
+              providerId: spec.providerId,
+              ...(spec.upstreamId !== undefined ? { upstreamId: spec.upstreamId } : {}),
+              modelId: externalModelId,
+              endpointTypes: this.endpointTypesForMembers(sourceMembers),
+            });
+          }
+        };
+        for (const [modelId, modelMembers] of grouped) {
+          if (aliasByName.has(modelId)) {
+            continue;
+          }
+          addGroupedMembers(modelId, modelMembers);
+        }
+        for (const [alias, target] of aliasByName) {
+          const targetMembers = resolveAliasTargetMembers(target, members, grouped);
+          addGroupedMembers(alias, targetMembers);
+        }
+        publishedCandidates = items;
+        return items;
+      };
+
+      const loadRegisteredIndex = () => {
+        if (registeredIndex) {
+          return registeredIndex;
+        }
+        const regRows = this.db
+          .prepare(
+            `SELECT c.id AS connection_id, c.provider_id, c.credentials_enc, c.settings, cm.model_id
+             FROM connection_models cm
+             INNER JOIN connections c ON c.id = cm.connection_id`,
+          )
+          .all() as Array<{
+          connection_id: string;
+          provider_id: string;
+          credentials_enc: string | null;
+          settings: string | null;
+          model_id: string;
+        }>;
+        const resolvedByConnection = new Map<string, ResolvedConnectionUpstream>();
+        const byModel = new Map<string, RegisteredConnectionSource[]>();
+        const byProviderModel = new Map<string, RegisteredConnectionSource[]>();
+        for (const reg of regRows) {
+          const providerId = reg.provider_id.trim();
+          const modelId = reg.model_id.trim();
+          if (!isValidModelId(providerId) || !isValidModelId(modelId)) {
+            continue;
+          }
+          let upstream = resolvedByConnection.get(reg.connection_id);
+          if (!upstream) {
+            let credentials: unknown = null;
+            if (reg.credentials_enc) {
+              try {
+                credentials = JSON.parse(decryptSecret(this.key, reg.credentials_enc)) as unknown;
+              } catch {
+                credentials = null;
+              }
+            }
+            const settings = readStoredSettings(reg.settings) ?? {};
+            upstream = this.resolveUpstreamFor(providerId, reg.connection_id, credentials, settings);
+            resolvedByConnection.set(reg.connection_id, upstream);
+          }
+          const entry: RegisteredConnectionSource = {
+            connectionId: reg.connection_id,
+            providerId,
+            upstream,
+          };
+          const modelList = byModel.get(modelId);
+          if (modelList) {
+            modelList.push(entry);
+          } else {
+            byModel.set(modelId, [entry]);
+          }
+          const pmKey = `${providerId}\u0000${modelId}`;
+          const pmList = byProviderModel.get(pmKey);
+          if (pmList) {
+            pmList.push(entry);
+          } else {
+            byProviderModel.set(pmKey, [entry]);
+          }
+        }
+        const aliasByName = new Map(this.listModelAliases().map((entry) => [entry.alias, entry.target]));
+        registeredIndex = { byModel, byProviderModel, aliasByName };
+        return registeredIndex;
+      };
+
+      const registeredSourcesForExternalModel = (
+        externalModelId: string,
+        providerFilter: string | null,
+      ): RegisteredConnectionSource[] => {
+        const { byModel, byProviderModel, aliasByName } = loadRegisteredIndex();
+        const aliasTarget = aliasByName.get(externalModelId);
+        let sources: RegisteredConnectionSource[];
+        if (aliasTarget !== undefined) {
+          const trimmed = aliasTarget.trim();
+          const slash = trimmed.indexOf("/");
+          let pinned: RegisteredConnectionSource[] | undefined;
+          if (slash > 0 && slash < trimmed.length - 1) {
+            const targetProvider = trimmed.slice(0, slash);
+            const targetModel = trimmed.slice(slash + 1);
+            const hit = byProviderModel.get(`${targetProvider}\u0000${targetModel}`);
+            if (hit && hit.length > 0) {
+              pinned = hit;
+            }
+          }
+          sources = pinned ?? byModel.get(trimmed) ?? [];
+        } else {
+          sources = byModel.get(externalModelId) ?? [];
+        }
+        return providerFilter !== null ? sources.filter((entry) => entry.providerId === providerFilter) : sources;
+      };
+
+      for (const row of rows) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(row.model_rule) as unknown;
+        } catch {
+          continue;
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("kind" in parsed)) {
+          continue;
+        }
+        if (parsed.kind === "all") {
+          continue;
+        }
+        const legacy = readLegacyChannelMatch(parsed);
+        if (legacy) {
+          const bindings = legacyMatchBindings(legacy, loadPublishedCandidates());
+          update.run(JSON.stringify({ kind: "models", bindings } satisfies ChannelModelRule), row.id);
+          continue;
+        }
+        if (parsed.kind !== "models") {
+          continue;
+        }
+        const record = parsed as Record<string, unknown>;
+        if (Array.isArray(record.bindings)) {
+          const existingBindings = normalizeChannelBindings(record.bindings, false);
+          const hasCoarseForResolver = existingBindings.some(
+            (binding) =>
+              binding.upstreamId === undefined &&
+              providerUsesUpstreamIdentity(this.providerLookup?.(binding.providerId)),
+          );
+          if (!hasCoarseForResolver) {
+            continue;
+          }
+          const existingUnmatched = Array.isArray(record.unmatchedModelIds)
+            ? normalizeModelIds(record.unmatchedModelIds, false)
+            : [];
+          const nextBindings: ChannelModelBinding[] = [];
+          const unresolvedCoarseModels: string[] = [];
+          for (const binding of existingBindings) {
+            if (
+              binding.upstreamId !== undefined ||
+              !providerUsesUpstreamIdentity(this.providerLookup?.(binding.providerId))
+            ) {
+              nextBindings.push(binding);
+              continue;
+            }
+            const sources = registeredSourcesForExternalModel(binding.modelId, binding.providerId);
+            let emitted = 0;
+            for (const source of sources) {
+              if (source.upstream.kind === "upstream") {
+                nextBindings.push({
+                  providerId: source.providerId,
+                  upstreamId: source.upstream.upstreamId,
+                  modelId: binding.modelId,
+                });
+                emitted += 1;
+              }
+            }
+            if (emitted === 0) {
+              unresolvedCoarseModels.push(binding.modelId);
+            }
+          }
+          const finalBindings = normalizeChannelBindings(nextBindings, false);
+          const nextUnmatched = [...existingUnmatched];
+          for (const modelId of unresolvedCoarseModels) {
+            if (!finalBindings.some((binding) => binding.modelId === modelId)) {
+              nextUnmatched.push(modelId);
+            }
+          }
+          const finalUnmatched = normalizeModelIds(nextUnmatched, false);
+          const nextRule: ChannelModelRule =
+            finalUnmatched.length > 0
+              ? { kind: "models", bindings: finalBindings, unmatchedModelIds: finalUnmatched }
+              : { kind: "models", bindings: finalBindings };
+          update.run(JSON.stringify(nextRule), row.id);
+          continue;
+        }
+        if (!Array.isArray(record.modelIds)) {
+          continue;
+        }
+        const legacyProviderId =
+          typeof record.providerId === "string" && record.providerId.trim() ? record.providerId.trim() : null;
+        const modelIds = normalizeModelIds(record.modelIds, false);
+        const rawBindings: ChannelModelBinding[] = [];
+        const rawUnmatched: string[] = [];
+        for (const modelId of modelIds) {
+          const sources = registeredSourcesForExternalModel(modelId, legacyProviderId);
+          let emitted = 0;
+          for (const source of sources) {
+            if (source.upstream.kind === "upstream") {
+              rawBindings.push({
+                providerId: source.providerId,
+                upstreamId: source.upstream.upstreamId,
+                modelId,
+              });
+              emitted += 1;
+            } else if (source.upstream.kind === "provider") {
+              rawBindings.push({ providerId: source.providerId, modelId });
+              emitted += 1;
+            }
+          }
+          if (emitted === 0) {
+            rawUnmatched.push(modelId);
+          }
+        }
+        const bindings = normalizeChannelBindings(rawBindings, false);
+        const unmatchedModelIds = normalizeModelIds(rawUnmatched, false);
+        const nextRule: ChannelModelRule =
+          unmatchedModelIds.length > 0
+            ? { kind: "models", bindings, unmatchedModelIds }
+            : { kind: "models", bindings };
+        update.run(JSON.stringify(nextRule), row.id);
       }
-      const legacy = readLegacyChannelMatch(parsed);
-      if (legacy) {
-        const catalog = this.listPublicCatalog(legacy.providerId ? [legacy.providerId] : null);
-        const modelIds = legacyMatchModelIds(
-          legacy,
-          catalog.data.map((model) => ({
-            id: model.id,
-            providerIds: model.owned_by === "viate" ? [] : [model.owned_by],
-            endpointTypes: model.supported_endpoint_types,
-          })),
-        );
-        update.run(JSON.stringify({ kind: "models", modelIds } satisfies ChannelModelRule), row.id);
-        continue;
-      }
-      if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed) ||
-        !("kind" in parsed) ||
-        parsed.kind !== "models" ||
-        !("providerId" in parsed)
-      ) {
-        continue;
-      }
-      const modelIds = "modelIds" in parsed && Array.isArray(parsed.modelIds) ? parsed.modelIds : [];
-      update.run(
-        JSON.stringify({ kind: "models", modelIds: normalizeModelIds(modelIds, false) } satisfies ChannelModelRule),
-        row.id,
-      );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
   }
 
@@ -1628,6 +2030,51 @@ export class AdminStore {
     this.defaultEndpointTypesResolver = resolver;
   }
 
+  setProviderLookup(lookup: ((providerId: string) => ProviderHandler | undefined) | null): void {
+    this.providerLookup = lookup;
+  }
+
+  private resolveUpstreamFor(
+    providerId: string,
+    connectionId: string,
+    credentials: unknown,
+    settings: Record<string, unknown>,
+  ): ResolvedConnectionUpstream {
+    const provider = this.providerLookup?.(providerId);
+    return resolveConnectionUpstream(provider, {
+      connectionId,
+      providerId,
+      credentials,
+      settings,
+    });
+  }
+
+  connectionAdminView(connection: StoredConnection): StoredConnection {
+    const row = this.db
+      .prepare("SELECT credentials_enc, settings FROM connections WHERE id = ?")
+      .get(connection.id) as { credentials_enc: string | null; settings: string | null } | undefined;
+    let credentials: unknown = null;
+    if (row?.credentials_enc) {
+      try {
+        credentials = JSON.parse(decryptSecret(this.key, row.credentials_enc)) as unknown;
+      } catch {
+        credentials = null;
+      }
+    }
+    const settings = readStoredSettings(row?.settings ?? null) ?? {};
+    const upstream = this.resolveUpstreamFor(connection.providerId, connection.id, credentials, settings);
+    return {
+      ...connection,
+      upstreamId: upstream.kind === "upstream" ? upstream.upstreamId : null,
+      upstreamLabel: upstream.kind === "upstream" ? upstream.upstreamLabel : null,
+      upstreamStatus: upstream.kind,
+    };
+  }
+
+  listAdminConnections(): StoredConnection[] {
+    return this.listConnections().map((connection) => this.connectionAdminView(connection));
+  }
+
   hasExplicitAdvertisedEndpointTypes(providerId: string): boolean {
     const id = providerId.trim();
     if (!id) {
@@ -1694,7 +2141,7 @@ export class AdminStore {
     const inventory = this.db
       .prepare(
         `SELECT c.id, c.provider_id, c.display_label, c.keepalive_status, c.created_at,
-                cm.model_id, cm.enabled
+                c.credentials_enc, c.settings, cm.model_id, cm.enabled
          FROM connection_models cm
          INNER JOIN connections c ON c.id = cm.connection_id
          WHERE c.active = 1 AND c.credentials_enc IS NOT NULL
@@ -1706,9 +2153,12 @@ export class AdminStore {
       display_label: string | null;
       keepalive_status: string;
       created_at: string;
+      credentials_enc: string;
+      settings: string | null;
       model_id: string;
       enabled: number;
     }>;
+    const inventoryUpstream = new Map<string, ResolvedConnectionUpstream>();
     const models: AdminPublishedModel[] = [];
     for (const modelId of [...grouped.keys()].sort()) {
       const members = grouped.get(modelId) ?? [];
@@ -1719,19 +2169,74 @@ export class AdminStore {
         rank,
         connections: inventory
           .filter((row) => row.model_id === modelId && row.provider_id === providerId)
-          .map((row) => ({
-            id: row.id,
-            displayLabel: row.display_label?.trim() || row.id,
-            modelEnabled: row.enabled === 1,
-            keepaliveStatus: (row.keepalive_status as KeepaliveStatus) || "idle",
-          })),
+          .map((row) => {
+            let upstream = inventoryUpstream.get(row.id);
+            if (!upstream) {
+              let credentials: unknown = null;
+              try {
+                credentials = JSON.parse(decryptSecret(this.key, row.credentials_enc)) as unknown;
+              } catch {
+                credentials = null;
+              }
+              upstream = this.resolveUpstreamFor(
+                row.provider_id,
+                row.id,
+                credentials,
+                readStoredSettings(row.settings) ?? {},
+              );
+              inventoryUpstream.set(row.id, upstream);
+            }
+            return {
+              id: row.id,
+              displayLabel: row.display_label?.trim() || row.id,
+              modelEnabled: row.enabled === 1,
+              keepaliveStatus: (row.keepalive_status as KeepaliveStatus) || "idle",
+              upstreamId: upstream.kind === "upstream" ? upstream.upstreamId : null,
+              upstreamLabel: upstream.kind === "upstream" ? upstream.upstreamLabel : null,
+              upstreamStatus: upstream.kind,
+            };
+          }),
       }));
+      const sourceSeen = new Set<string>();
+      const channelSources: AdminChannelSource[] = [];
+      for (const member of members) {
+        const upstream = member.upstream ?? { kind: "provider" };
+        if (upstream.kind === "unresolved") {
+          continue;
+        }
+        const source: AdminChannelSource =
+          upstream.kind === "upstream"
+            ? {
+                providerId: member.providerId,
+                upstreamId: upstream.upstreamId,
+                label: upstream.upstreamLabel,
+              }
+            : {
+                providerId: member.providerId,
+                label: member.providerId,
+              };
+        const key = channelSourceKey(source);
+        if (sourceSeen.has(key)) {
+          continue;
+        }
+        sourceSeen.add(key);
+        channelSources.push(source);
+      }
+      channelSources.sort((left, right) => {
+        if (left.providerId !== right.providerId) {
+          return left.providerId < right.providerId ? -1 : 1;
+        }
+        const lu = left.upstreamId ?? "";
+        const ru = right.upstreamId ?? "";
+        return lu < ru ? -1 : lu > ru ? 1 : 0;
+      });
       const uniqueProviders = new Set(members.map((member) => member.providerId));
       const overridden = overrides.get(modelId) ?? null;
       models.push({
         publicId: modelId,
         ownedBy: uniqueProviders.size === 1 ? [...uniqueProviders][0]! : "viate",
         providers,
+        channelSources,
         inputModalities: overridden ?? aggregateInputModalities(members),
         inputModalitiesOverridden: overridden !== null,
       });
@@ -1959,9 +2464,11 @@ export class AdminStore {
     };
   }
 
-  private toPublicModel(modelId: string, members: PublishedMember[]): PublicModel {
+  private toPublicModel(modelId: string, members: PublishedMember[], pruneGlobalOrder = false): PublicModel {
     const providerIds = this.providerOrder(modelId, members);
-    this.prunePublishedModelProviders(modelId, providerIds);
+    if (pruneGlobalOrder) {
+      this.prunePublishedModelProviders(modelId, providerIds);
+    }
     const name = members.map((member) => member.name.trim()).find((value) => value && value !== modelId);
     let contextLength: number | undefined;
     for (const member of members) {
@@ -4908,19 +5415,29 @@ function secretMatches(actual: string, expected: string): boolean {
 }
 
 function toChannel(row: ChannelRow): Channel {
-  let rule: ChannelModelRule = { kind: "all" };
+  let rule: ChannelModelRule = { kind: "models", bindings: [] };
   try {
     const parsed: unknown = JSON.parse(row.model_rule);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && "kind" in parsed) {
-      if (parsed.kind === "models") {
-        const modelIds = "modelIds" in parsed && Array.isArray(parsed.modelIds) ? parsed.modelIds : [];
-        rule = { kind: "models", modelIds: normalizeModelIds(modelIds, false) };
-      } else if (parsed.kind !== "all") {
-        rule = { kind: "models", modelIds: [] };
+      if (parsed.kind === "all") {
+        rule = { kind: "all" };
+      } else if (parsed.kind === "models") {
+        const bindings =
+          "bindings" in parsed && Array.isArray(parsed.bindings)
+            ? normalizeChannelBindings(parsed.bindings, false)
+            : [];
+        const unmatchedModelIds =
+          "unmatchedModelIds" in parsed && Array.isArray(parsed.unmatchedModelIds)
+            ? normalizeModelIds(parsed.unmatchedModelIds, false)
+            : [];
+        rule =
+          unmatchedModelIds.length > 0
+            ? { kind: "models", bindings, unmatchedModelIds }
+            : { kind: "models", bindings };
       }
     }
   } catch {
-    rule = { kind: "all" };
+    rule = { kind: "models", bindings: [] };
   }
   return {
     id: row.id,

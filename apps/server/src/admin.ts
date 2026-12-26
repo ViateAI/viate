@@ -256,7 +256,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       pending.initiator,
     );
     recordCompletedOAuth(pending, connectionId);
-    return updated;
+    return options.store.connectionAdminView(updated);
   }
 
   async function exchangePendingOAuth(
@@ -410,7 +410,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
   });
 
   app.get("/api/admin/connections", async () => {
-    return { connections: options.store.listConnections() };
+    return { connections: options.store.listAdminConnections() };
   });
 
   app.get("/api/admin/subscriptions", async () => {
@@ -439,28 +439,42 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     if (!provider) {
       return reply.code(400).send({ error: { message: `provider not loaded: ${providerId}`, type: "viate_error" } });
     }
+    let validatedSettings: Record<string, unknown> | null | undefined;
+    if ("settings" in body && body.settings !== undefined) {
+      try {
+        validatedSettings = validateConnectionSettings(provider.connectionSettings, body.settings);
+      } catch (error) {
+        return sendInputError(reply, error);
+      }
+    }
     if (body.credentials !== undefined) {
       try {
         const normalized = provider.normalizeCredentials
           ? await provider.normalizeCredentials(body.credentials)
           : { credentials: body.credentials };
         const connection = options.store.createConnection(providerId);
-        const saved = options.store.putCredentials(
+        let saved = options.store.putCredentials(
           connection.id,
           normalized.credentials,
           chosenDisplayLabel(body.displayLabel, normalized.displayLabel),
         );
-        return { connection: saved };
+        if (validatedSettings !== undefined) {
+          saved = options.store.setConnectionSettings(connection.id, validatedSettings);
+        }
+        return { connection: options.store.connectionAdminView(saved) };
       } catch (error) {
         return sendInputError(reply, error);
       }
     }
     try {
-      const connection = options.store.createConnection(
+      let connection = options.store.createConnection(
         providerId,
         typeof body.displayLabel === "string" ? body.displayLabel : undefined,
       );
-      return { connection };
+      if (validatedSettings !== undefined) {
+        connection = options.store.setConnectionSettings(connection.id, validatedSettings);
+      }
+      return { connection: options.store.connectionAdminView(connection) };
     } catch (error) {
       return sendStoreError(reply, error);
     }
@@ -487,10 +501,10 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
           normalized.credentials,
           chosenDisplayLabel(body.displayLabel, normalized.displayLabel),
         );
-        return { connection };
+        return { connection: options.store.connectionAdminView(connection) };
       }
       if (typeof body.displayLabel === "string") {
-        return { connection: options.store.setDisplayLabel(id, body.displayLabel) };
+        return { connection: options.store.connectionAdminView(options.store.setDisplayLabel(id, body.displayLabel)) };
       }
       return reply.code(400).send({ error: { message: "credentials or displayLabel is required", type: "viate_error" } });
     } catch (error) {
@@ -514,7 +528,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
     }
     try {
       const settings = validateConnectionSettings(provider.connectionSettings, body.settings);
-      return { connection: options.store.setConnectionSettings(id, settings) };
+      return { connection: options.store.connectionAdminView(options.store.setConnectionSettings(id, settings)) };
     } catch (error) {
       return sendInputError(reply, error);
     }
@@ -530,7 +544,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       return reply.code(400).send({ error: { message: `provider not loaded: ${stored.providerId}`, type: "viate_error" } });
     }
     try {
-      return { connection: options.store.setActive(id, true) };
+      return { connection: options.store.connectionAdminView(options.store.setActive(id, true)) };
     } catch (error) {
       return sendStoreError(reply, error);
     }
@@ -539,7 +553,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
   app.post("/api/admin/connections/:id/deactivate", async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
-      return { connection: options.store.setActive(id, false) };
+      return { connection: options.store.connectionAdminView(options.store.setActive(id, false)) };
     } catch (error) {
       return sendStoreError(reply, error);
     }
@@ -987,7 +1001,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       const channel = options.store.createChannel({
         name: body.name,
         ratio: body.ratio,
-        rule: parseChannelRule(body.rule),
+        rule: parseChannelRule(body.rule, { allowUnmatched: false }),
       });
       return { channel: options.store.channelUsageView(channel) };
     } catch (error) {
@@ -1005,7 +1019,7 @@ export async function registerAdminRoutes(app: FastifyInstance, options: AdminRo
       const channel = options.store.updateChannel(id, {
         name: body.name,
         ratio: body.ratio,
-        rule: parseChannelRule(body.rule),
+        rule: parseChannelRule(body.rule, { allowUnmatched: true }),
       });
       return { channel: options.store.channelUsageView(channel) };
     } catch (error) {
@@ -1302,6 +1316,21 @@ function validateConnectionSettings(
         throw inputError(`setting ${key} must be a boolean`);
       }
       settings[key] = entry;
+      continue;
+    }
+    if (field.kind === "string") {
+      if (typeof entry !== "string") {
+        throw inputError(`setting ${key} must be a string`);
+      }
+      const trimmed = entry.trim();
+      const maxLength =
+        typeof field.maxLength === "number" && Number.isInteger(field.maxLength) && field.maxLength > 0
+          ? field.maxLength
+          : 200;
+      if (trimmed.length > maxLength || /[\r\n\t\v\f\u0000-\u001f\u007f]/.test(trimmed)) {
+        throw inputError(`setting ${key} is invalid`);
+      }
+      settings[key] = trimmed;
       continue;
     }
     if (typeof entry !== "string" || !field.options.some((option) => option.value === entry)) {

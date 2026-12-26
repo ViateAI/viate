@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { parseOpenAIChatUsage, type ProviderHandler } from "@viateai/sdk";
-import { formatChannelRatio, legacyMatchModelIds, parseChannelRatio, parseChannelRule } from "./channels.js";
+import { formatChannelRatio, legacyMatchBindings, parseChannelRatio, parseChannelRule } from "./channels.js";
 import { buildApp, type App } from "./app.js";
 import { resetRoutingStateForTests } from "./routing.js";
 import { AdminStore } from "./store.js";
@@ -19,26 +19,50 @@ describe("channel ratio", () => {
     assert.throws(() => parseChannelRatio("0"), (error: unknown) => error instanceof Error && error.message === "ratio is invalid");
   });
 
-  it("keeps an explicit model list and rejects a prefix rule", () => {
-    assert.deepEqual(parseChannelRule({ kind: "models", providerId: "xai", modelIds: ["grok-4", "grok-4"] }), {
-      kind: "models",
-      modelIds: ["grok-4"],
-    });
+  it("keeps an explicit provider-model binding list and rejects legacy or empty rules", () => {
+    assert.deepEqual(
+      parseChannelRule({
+        kind: "models",
+        bindings: [
+          { providerId: "xai", modelId: "grok-4" },
+          { providerId: "xai", modelId: "grok-4" },
+          { providerId: "openai", modelId: "grok-4" },
+        ],
+      }),
+      {
+        kind: "models",
+        bindings: [
+          { providerId: "openai", modelId: "grok-4" },
+          { providerId: "xai", modelId: "grok-4" },
+        ],
+      },
+    );
+    assert.throws(
+      () => parseChannelRule({ kind: "models", modelIds: ["grok-4"] }),
+      (error: unknown) => error instanceof Error && error.message === "rule is invalid",
+    );
     assert.throws(
       () => parseChannelRule({ kind: "match", providerId: "xai", prefix: "grok-" }),
       (error: unknown) => error instanceof Error && error.message === "rule is invalid",
     );
     assert.throws(
-      () => parseChannelRule({ kind: "models", providerId: null, modelIds: [] }),
+      () => parseChannelRule({ kind: "models", bindings: [] }),
       (error: unknown) => error instanceof Error && error.message === "rule is empty",
     );
-    assert.deepEqual(parseChannelRule({ kind: "models", modelIds: ["  deepseek flash  "] }), {
-      kind: "models",
-      modelIds: ["deepseek flash"],
-    });
+    assert.deepEqual(
+      parseChannelRule({ kind: "models", bindings: [{ providerId: " xai ", modelId: "  deepseek flash  " }] }),
+      {
+        kind: "models",
+        bindings: [{ providerId: "xai", modelId: "deepseek flash" }],
+      },
+    );
     for (const bad of ["bad\tid", "bad\nid", "bad\rid", "bad\u0000id"]) {
       assert.throws(
-        () => parseChannelRule({ kind: "models", modelIds: [bad] }),
+        () => parseChannelRule({ kind: "models", bindings: [{ providerId: "xai", modelId: bad }] }),
+        (error: unknown) => error instanceof Error && error.message === "rule is invalid",
+      );
+      assert.throws(
+        () => parseChannelRule({ kind: "models", bindings: [{ providerId: bad, modelId: "grok-4" }] }),
         (error: unknown) => error instanceof Error && error.message === "rule is invalid",
       );
     }
@@ -46,7 +70,7 @@ describe("channel ratio", () => {
 
   it("freezes a prefix rule to the chat models it covered", () => {
     assert.deepEqual(
-      legacyMatchModelIds(
+      legacyMatchBindings(
         {
           kind: "match",
           providerId: "xai",
@@ -55,13 +79,13 @@ describe("channel ratio", () => {
           chatOnly: true,
         },
         [
-          { id: "grok-4", providerIds: ["xai"], endpointTypes: ["openai"] },
-          { id: "grok-imagine-image", providerIds: ["xai"], endpointTypes: ["openai"] },
-          { id: "gpt-4o", providerIds: ["openai"], endpointTypes: ["openai"] },
-          { id: "grok-tts", providerIds: ["xai"], endpointTypes: ["openai-audio"] },
+          { providerId: "xai", modelId: "grok-4", endpointTypes: ["openai"] },
+          { providerId: "xai", modelId: "grok-imagine-image", endpointTypes: ["openai"] },
+          { providerId: "openai", modelId: "gpt-4o", endpointTypes: ["openai"] },
+          { providerId: "xai", modelId: "grok-tts", endpointTypes: ["openai-audio"] },
         ],
       ),
-      ["grok-4"],
+      [{ providerId: "xai", modelId: "grok-4" }],
     );
   });
 });
@@ -77,7 +101,7 @@ describe("channels", () => {
         ratio: "0.1",
         rule: {
           kind: "models",
-          modelIds: ["grok-4"],
+          bindings: [{ providerId: "xai", modelId: "grok-4" }],
         },
       });
       assert.equal(fixture.store.channelView(created).ratio, "0.1");
@@ -197,7 +221,7 @@ describe("channel migration", () => {
       assert.equal(store.channelView(grok!).ratio, "0.1");
       assert.deepEqual(grok?.rule, {
         kind: "models",
-        modelIds: [],
+        bindings: [],
       });
       assert.equal(store.channelView(standard!).ratio, "7");
       assert.deepEqual(standard?.rule, { kind: "all" });
@@ -236,7 +260,7 @@ describe("channel migration", () => {
     try {
       assert.deepEqual(reopened.getChannel(channel.id)?.rule, {
         kind: "models",
-        modelIds: ["grok-4"],
+        bindings: [{ providerId: "xai", modelId: "grok-4" }],
       });
     } finally {
       reopened.close();

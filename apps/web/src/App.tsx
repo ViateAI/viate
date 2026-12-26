@@ -972,10 +972,16 @@ function ConnectionsPage({
                 {connection.hasCredentials ? m.status_credentials_saved() : m.status_needs_credentials()}
               </StatusBadge>
               {connection.keepaliveStatus === "ok" ? <StatusBadge tone="ok">{m.keepalive_ok()}</StatusBadge> : null}
+              {connection.upstreamStatus === "unresolved" ? (
+                <StatusBadge tone="warn">{m.status_upstream_unresolved()}</StatusBadge>
+              ) : null}
               {orphan ? <StatusBadge tone="warn">{m.status_orphan()}</StatusBadge> : null}
             </div>
             <dl className="meta-list">
               <div><dt>{m.label_provider()}</dt><dd>{connection.providerId}</dd></div>
+              {connection.upstreamStatus === "upstream" && connection.upstreamLabel ? (
+                <div><dt>{m.label_upstream_provider()}</dt><dd>{connection.upstreamLabel}</dd></div>
+              ) : null}
             </dl>
             {connection.keepaliveStatus === "failed" || connection.keepaliveStatus === "needs_reauth" ? (
               <div className="status warn keepalive-alert">
@@ -1047,10 +1053,12 @@ function ConnectionsPage({
             setEditingId(null);
             onNotice(m.connections_saved());
           }}
-          onSettingsSaved={({ id, settings }) => {
+          onSettingsSaved={({ id, settings, upstreamId, upstreamLabel, upstreamStatus }) => {
             listRefresh.settingsSaved();
             setConnections((current) => current?.map((connection) =>
-              connection.id === id ? { ...connection, settings } : connection,
+              connection.id === id
+                ? { ...connection, settings, upstreamId, upstreamLabel, upstreamStatus }
+                : connection,
             ) ?? null);
           }}
         />
@@ -1093,13 +1101,17 @@ function ConnectionDialog({
 }) {
   const loaded = loadedPlugins(plugins);
   const initialProviderId = existing?.providerId ?? loaded[0]?.id ?? "";
-  const initialMethod = plugins.find((plugin) => plugin.id === initialProviderId)?.authMethods[0];
+  const initialPlugin = plugins.find((plugin) => plugin.id === initialProviderId);
+  const initialMethod = initialPlugin?.authMethods[0];
   const [providerId, setProviderId] = useState(initialProviderId);
   const [methodId, setMethodId] = useState(initialMethod?.id ?? "");
   const [displayLabel, setDisplayLabel] = useState(
     existing && existing.displayLabel !== existing.id ? existing.displayLabel : "",
   );
   const [values, setValues] = useState<Record<string, string>>(() => defaultFieldValues(initialMethod));
+  const [createSettings, setCreateSettings] = useState<Record<string, boolean | string>>(() =>
+    initialSettingValues(initialPlugin?.connectionSettings ?? [], null),
+  );
   const [oauth, setOAuth] = useState<OAuthStart | null>(null);
   const [pasteCode, setPasteCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1132,6 +1144,7 @@ function ConnectionDialog({
     setProviderId(first.id);
     setMethodId(first.authMethods[0]?.id ?? "");
     setValues(defaultFieldValues(first.authMethods[0]));
+    setCreateSettings(initialSettingValues(first.connectionSettings ?? [], null));
   }, [existing, providerId, plugins]);
 
   function markBusy(value: boolean) {
@@ -1184,6 +1197,7 @@ function ConnectionDialog({
     setProviderId(id);
     setMethodId(nextMethod?.id ?? "");
     setValues(defaultFieldValues(nextMethod));
+    setCreateSettings(initialSettingValues(nextPlugin?.connectionSettings ?? [], null));
     setOAuth(null);
     setPasteCode("");
     setError(null);
@@ -1244,12 +1258,14 @@ function ConnectionDialog({
     setError(null);
     try {
       if (id === null) {
+        const initialSettings = nonDefaultSettings(settingsFields, createSettings);
         await api("/api/admin/connections", {
           method: "POST",
           body: JSON.stringify({
             providerId: selectedProviderId,
             ...(label ? { displayLabel: label } : {}),
             credentials,
+            ...(initialSettings ? { settings: initialSettings } : {}),
           }),
         });
       } else {
@@ -1283,11 +1299,13 @@ function ConnectionDialog({
     try {
       let id = connIdRef.current;
       if (id === null) {
+        const initialSettings = nonDefaultSettings(settingsFields, createSettings);
         const created = await api<{ connection: Connection }>("/api/admin/connections", {
           method: "POST",
           body: JSON.stringify({
             providerId: selectedProviderId,
             ...(label ? { displayLabel: label } : {}),
+            ...(initialSettings ? { settings: initialSettings } : {}),
           }),
         });
         id = created.connection.id;
@@ -1423,6 +1441,20 @@ function ConnectionDialog({
             <textarea value={pasteCode} onChange={(event) => setPasteCode(event.target.value)} rows={4} required />
           </label>
         ) : null}
+        {!existing && settingsFields.length > 0 ? (
+          <fieldset className="connection-settings">
+            <legend>{m.connections_settings()}</legend>
+            {settingsFields.map((field) => (
+              <ConnectionSettingInput
+                key={field.key}
+                field={field}
+                value={createSettings[field.key]}
+                disabled={busy || oauth !== null}
+                onChange={(value) => setCreateSettings((current) => ({ ...current, [field.key]: value }))}
+              />
+            ))}
+          </fieldset>
+        ) : null}
         {existing && settingsFields.length > 0 ? (
           <ConnectionSettingsFields
             fields={settingsFields}
@@ -1537,36 +1569,15 @@ function ConnectionSettingsFields({
     <fieldset className="connection-settings">
       <legend>{m.connections_settings()}</legend>
       <p className="meta">{configured ? m.connections_settings_saved_hint() : m.connections_settings_default_hint()}</p>
-      {fields.map((field) =>
-        field.kind === "boolean" ? (
-          <label className="check" key={field.key}>
-            <input
-              type="checkbox"
-              checked={values[field.key] === true}
-              disabled={busy}
-              onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.checked }))}
-            />
-            <span>
-              {field.label}
-              {field.description ? <span className="field-hint meta">{field.description}</span> : null}
-            </span>
-          </label>
-        ) : (
-          <label key={field.key}>
-            {field.label}
-            {field.description ? <span className="field-hint meta">{field.description}</span> : null}
-            <select
-              value={typeof values[field.key] === "string" ? String(values[field.key]) : ""}
-              disabled={busy}
-              onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
-            >
-              {field.options.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-        ),
-      )}
+      {fields.map((field) => (
+        <ConnectionSettingInput
+          key={field.key}
+          field={field}
+          value={values[field.key]}
+          disabled={busy}
+          onChange={(value) => setValues((current) => ({ ...current, [field.key]: value }))}
+        />
+      ))}
       {error ? <p className="banner error" role="alert">{error}</p> : null}
       <div className="row-actions">
         <button
@@ -1582,6 +1593,66 @@ function ConnectionSettingsFields({
       </div>
       {notice ? <p className="meta" role="status">{notice}</p> : null}
     </fieldset>
+  );
+}
+
+function ConnectionSettingInput({
+  field,
+  value,
+  disabled,
+  onChange,
+}: {
+  field: ConnectionSettingField;
+  value: boolean | string | undefined;
+  disabled: boolean;
+  onChange: (value: boolean | string) => void;
+}) {
+  if (field.kind === "boolean") {
+    return (
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={value === true}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.checked)}
+        />
+        <span>
+          {field.label}
+          {field.description ? <span className="field-hint meta">{field.description}</span> : null}
+        </span>
+      </label>
+    );
+  }
+  if (field.kind === "string") {
+    return (
+      <label>
+        {field.label}
+        {field.description ? <span className="field-hint meta">{field.description}</span> : null}
+        <input
+          type="text"
+          value={typeof value === "string" ? value : ""}
+          placeholder={field.placeholder}
+          maxLength={field.maxLength}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </label>
+    );
+  }
+  return (
+    <label>
+      {field.label}
+      {field.description ? <span className="field-hint meta">{field.description}</span> : null}
+      <select
+        value={typeof value === "string" ? value : ""}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {field.options.map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -1607,9 +1678,28 @@ function currentSettings(
 ): Record<string, unknown> {
   const settings: Record<string, unknown> = {};
   for (const field of fields) {
-    settings[field.key] = values[field.key];
+    settings[field.key] = field.kind === "string" && typeof values[field.key] === "string"
+      ? String(values[field.key]).trim()
+      : values[field.key];
   }
   return settings;
+}
+
+function nonDefaultSettings(
+  fields: ConnectionSettingField[],
+  values: Record<string, boolean | string>,
+): Record<string, unknown> | null {
+  const settings: Record<string, unknown> = {};
+  let changed = false;
+  for (const field of fields) {
+    const raw = values[field.key];
+    const normalized = field.kind === "string" && typeof raw === "string" ? raw.trim() : raw;
+    if (normalized !== field.defaultValue) {
+      changed = true;
+    }
+    settings[field.key] = normalized;
+  }
+  return changed ? settings : null;
 }
 
 function DeviceCodePanel({

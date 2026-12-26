@@ -58,10 +58,12 @@ export type ConnectionSettingField = {
   key: string;
   label: string;
   description?: string;
+  placeholder?: string;
   defaultValue: boolean | string;
 } & (
   | { kind: "boolean" }
   | { kind: "select"; options: CredentialFieldOption[] }
+  | { kind: "string"; maxLength?: number }
 );
 
 export type CredentialField = {
@@ -114,6 +116,9 @@ export type Connection = {
   createdAt: string;
   updatedAt: string;
   settings: Record<string, unknown> | null;
+  upstreamId?: string | null;
+  upstreamLabel?: string | null;
+  upstreamStatus?: "provider" | "upstream" | "unresolved";
 };
 
 export type SubscriptionLevel = "ok" | "low" | "exhausted" | "unknown";
@@ -171,6 +176,9 @@ export type AdminPublishedConnection = {
   displayLabel: string;
   modelEnabled: boolean;
   keepaliveStatus: Connection["keepaliveStatus"];
+  upstreamId?: string | null;
+  upstreamLabel?: string | null;
+  upstreamStatus?: "provider" | "upstream" | "unresolved";
 };
 
 export type AdminPublishedProvider = {
@@ -179,10 +187,17 @@ export type AdminPublishedProvider = {
   connections: AdminPublishedConnection[];
 };
 
+export type AdminChannelSource = {
+  providerId: string;
+  upstreamId?: string;
+  label: string;
+};
+
 export type AdminPublishedModel = {
   publicId: string;
   ownedBy: string;
   providers: AdminPublishedProvider[];
+  channelSources?: AdminChannelSource[];
   inputModalities: ModelInputModality[];
   inputModalitiesOverridden: boolean;
 };
@@ -215,11 +230,18 @@ export type ClientApiKey = {
   budgetTrackedSince?: string | null;
 };
 
+export type ChannelModelBinding = {
+  providerId: string;
+  upstreamId?: string;
+  modelId: string;
+};
+
 export type ChannelRule =
   | { kind: "all" }
   | {
       kind: "models";
-      modelIds: string[];
+      bindings: ChannelModelBinding[];
+      unmatchedModelIds?: string[];
     };
 
 export type ChannelView = {

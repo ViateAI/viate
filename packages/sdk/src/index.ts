@@ -56,11 +56,38 @@ export type ConnectionSettingField = {
   key: string;
   label: string;
   description?: string;
+  placeholder?: string;
   defaultValue: boolean | string;
 } & (
   | { kind: "boolean" }
   | { kind: "select"; options: CredentialFieldOption[] }
+  | { kind: "string"; maxLength?: number }
 );
+
+export type UpstreamIdentity = {
+  /** Stable identifier within this provider plugin's namespace (admin/channel scope only). */
+  id: string;
+  /** Optional admin-facing display label; defaults to `id` when omitted. */
+  label?: string;
+};
+
+export type ResolveUpstreamInput = {
+  connectionId: string;
+  providerId: string;
+  /** Decrypted credentials, or null when the connection has no stored credentials. */
+  credentials: unknown;
+  /** Stored connection settings. Unconfigured connections pass `{}`. */
+  settings: Record<string, unknown>;
+};
+
+export type UpstreamIdentityResolver = {
+  /**
+   * Optional capability for multi-upstream provider plugins (such as OpenAI-compatible relays).
+   * When implemented, returning null or an invalid identity fails closed for model-scoped channels
+   * rather than falling back to the whole provider plugin.
+   */
+  resolveUpstream(input: ResolveUpstreamInput): UpstreamIdentity | null;
+};
 
 export type CredentialField = {
   key: string;
@@ -275,7 +302,8 @@ export type ProviderHandler = {
     VideoResult &
     Models &
     Keepalive &
-    Subscription
+    Subscription &
+    UpstreamIdentityResolver
 >;
 
 export type PluginContext = {
