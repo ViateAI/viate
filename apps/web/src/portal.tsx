@@ -17,6 +17,19 @@ import {
 import { ConfirmDialog } from "./dialog";
 import { EditDialog, keepEditorOnPop, Modal } from "./edit-dialog";
 import { formatCount, formatDateTime } from "./format";
+import {
+  BudgetFields,
+  BudgetHelpModal,
+  EditKeyBudgetDialog,
+  formatDollars,
+  isBudgetEditable,
+  keyBudgetNumbers,
+  keyBudgetState,
+  keyBudgetStateLabel,
+  validateBudgetAmount,
+  type BudgetMode,
+  type KeyBudgetState,
+} from "./key-budget";
 import { LocaleSwitch } from "./locale-switch";
 import { PageActions, PageActionsProvider, PageActionsSlot } from "./page-actions";
 import { m } from "./paraglide/messages.js";
@@ -250,7 +263,7 @@ function PortalHome({
             </div>
           </div>
           {page === "keys" ? <KeysPanel onNotice={notices.push} /> : null}
-          {page === "playground" ? <PlaygroundPage /> : null}
+          {page === "playground" ? <PlaygroundPage onNotice={notices.push} onUser={onUser} /> : null}
           {page === "activity" ? <ActivityPage onUser={onUser} /> : null}
           {page === "account" ? <AccountPage user={user} onUser={onUser} /> : null}
         </main>
@@ -664,22 +677,34 @@ function RequestCards({ rows }: { rows: UserUsageRequest[] }) {
   );
 }
 
+const KEY_BUDGET_STATES: KeyBudgetState[] = ["open", "held", "spent", "over", "free", "bot"];
+
 function KeysPanel({ onNotice }: { onNotice: NoticeFn }) {
   const [channels, setChannels] = useState<PortalChannel[] | null>(null);
   const [channelId, setChannelId] = useState("");
   const [keys, setKeys] = useState<ClientApiKey[] | null>(null);
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"" | KeyBudgetState>("");
   const [creating, setCreating] = useState(false);
-  const [receipt, setReceipt] = useState<{ name: string; secret: string; channel?: PortalChannel } | null>(null);
+  const [editingBudget, setEditingBudget] = useState<ClientApiKey | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [receipt, setReceipt] = useState<{ apiKey: ClientApiKey; secret: string; channel?: PortalChannel } | null>(null);
   const [confirm, setConfirm] = useState<ClientApiKey | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [channelError, setChannelError] = useState<string | null>(null);
   const selected = channels?.find((channel) => channel.id === channelId) ?? null;
 
-  useEffect(() => {
+  function loadKeys() {
+    setError(null);
+    setKeys(null);
     api<{ apiKeys: ClientApiKey[] }>("/api/portal/keys")
       .then((result) => setKeys(result.apiKeys))
       .catch((err) => setError(isApiError(err) ? err.message : m.error_load_keys()));
+  }
+
+  useEffect(() => {
+    loadKeys();
     api<{ channels: PortalChannel[] }>("/api/portal/channels")
       .then((result) => {
         setChannels(result.channels);
@@ -690,39 +715,213 @@ function KeysPanel({ onNotice }: { onNotice: NoticeFn }) {
       .catch((err) => setChannelError(isApiError(err) ? err.message : m.error_load_channels()));
   }, []);
 
+  const searchLower = query.trim().toLowerCase();
+  const filteredKeys = (keys ?? []).filter((key) => {
+    if (statusFilter && keyBudgetState(key) !== statusFilter) return false;
+    if (searchLower && !`${key.name} ${key.prefix}`.toLowerCase().includes(searchLower)) return false;
+    return true;
+  });
+
+  const countLabel =
+    filteredKeys.length === 1
+      ? m.portal_keys_count_one({ count: "1" })
+      : m.portal_keys_count_other({ count: String(filteredKeys.length) });
+
   return (
     <section className="stack portal-keys">
       <PageActions>
-        <button type="button" className="primary" disabled={!keys || !channels?.length} onClick={() => setCreating(true)}>{m.action_create_key()}</button>
+        <button type="button" className="primary" disabled={!keys || !channels?.length} onClick={() => setCreating(true)}>
+          {m.action_create_key()}
+        </button>
       </PageActions>
-      {error ? <p className="banner error" role="alert">{error}</p> : null}
+      {error ? (
+        <div className="panel key-empty" role="alert">
+          <p className="banner error">{error}</p>
+          <button type="button" onClick={loadKeys}>{m.portal_keys_retry()}</button>
+        </div>
+      ) : null}
       {keys === null && !error ? <p className="meta">{m.portal_keys_loading()}</p> : null}
-      {keys && keys.length === 0 ? <p className="meta">{m.portal_keys_empty()}</p> : null}
-      {keys && keys.length > 0 ? <div className="resource-list">{keys.map((key) => {
-        const channel = channels?.find((item) => item.id === key.channelId);
-        return (
-          <article className="resource" key={key.id}>
-            <div className="resource-main">
-              <div className="resource-title-row">
-                <h2>{key.name}</h2>
-                {key.kind === "bot" ? <span className="badge">{m.portal_key_bot()}</span> : null}
-                <span className="badge">{key.prefix}…</span>
-              </div>
-              <div className="meta">
-                {channel ? `${channel.name} · ${channel.ratio}x` : m.portal_no_channel()} · {m.portal_created({ time: formatDateTime(key.createdAt) })}
-              </div>
-              {key.managed ? <div className="meta">{m.portal_key_managed()}</div> : null}
-            </div>
-            <div className="row-actions">
-            {key.managed ? null : (
-              <button className="danger" type="button" onClick={() => setConfirm(key)}>
-                {m.action_revoke()}
+      {keys !== null ? (
+        <section className="key-section">
+          {keys.length > 0 ? (
+            <div className="key-toolbar">
+              <label className="key-search">
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <circle cx="10.5" cy="10.5" r="6.8" />
+                  <path d="m16 16 5 5" />
+                </svg>
+                <input
+                  type="search"
+                  aria-label={m.portal_keys_search_label()}
+                  placeholder={m.portal_keys_search_placeholder()}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+              <select
+                className="key-filter-select"
+                aria-label={m.portal_keys_filter_label()}
+                value={statusFilter}
+                onChange={(event) => setStatusFilter(event.target.value as "" | KeyBudgetState)}
+              >
+                <option value="">{m.portal_keys_filter_all()}</option>
+                {KEY_BUDGET_STATES.map((state) => (
+                  <option key={state} value={state}>{keyBudgetStateLabel(state)}</option>
+                ))}
+              </select>
+              <span className="meta key-count" role="status">{countLabel}</span>
+              <button
+                type="button"
+                className="ghost key-help-btn"
+                aria-label={m.portal_budget_help()}
+                onClick={() => setHelpOpen(true)}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M9.5 9a2.55 2.55 0 1 1 4.2 2c-1 .7-1.7 1-1.7 2.5M12 17h.01" />
+                </svg>
+                <span>{m.portal_budget_help()}</span>
               </button>
-            )}
             </div>
-          </article>
-        );
-      })}</div> : null}
+          ) : null}
+          <div className="key-list">
+            {filteredKeys.length > 0 ? (
+              <>
+                <div className="key-row key-row-header" aria-hidden="true">
+                  <span>{m.portal_keys_col_identity()}</span>
+                  <span>{m.portal_keys_col_budget()}</span>
+                  <span>{m.portal_keys_col_spent()}</span>
+                  <span>{m.portal_keys_col_reserved()}</span>
+                  <span>{m.portal_keys_col_available()}</span>
+                  <span>{m.portal_keys_col_actions()}</span>
+                </div>
+                {filteredKeys.map((key) => {
+                  const channel = channels?.find((item) => item.id === key.channelId);
+                  const editable = isBudgetEditable(key);
+                  const state = keyBudgetState(key);
+                  const nums = keyBudgetNumbers(key);
+                  const displayVals = [
+                    nums.limit !== null ? formatDollars(nums.limit) : null,
+                    nums.tracked ? formatDollars(nums.spent) : null,
+                    nums.tracked ? formatDollars(nums.reserved) : null,
+                    nums.available !== null ? formatDollars(nums.available) : null,
+                  ];
+                  const wideRow = editable && displayVals.some((val) => val !== null && val.length > 10);
+                  const statusFlag =
+                    state === "held"
+                      ? m.portal_budget_state_held()
+                      : state === "spent"
+                        ? m.portal_budget_state_spent()
+                        : state === "over" && nums.limit !== null
+                          ? m.portal_budget_over_by({ amount: formatDollars(nums.spent - nums.limit) })
+                          : null;
+                  const metricLabels = [
+                    m.portal_keys_col_budget(),
+                    m.portal_keys_col_spent(),
+                    m.portal_keys_col_reserved(),
+                    m.portal_keys_col_available(),
+                  ];
+                  return (
+                    <article
+                      className={`key-row${wideRow ? " key-row--wide" : ""}`}
+                      key={key.id}
+                      data-key-id={key.id}
+                      aria-label={key.name}
+                    >
+                      <div className="key-identity">
+                        <div className="resource-title-row">
+                          <h2>{key.name}</h2>
+                          {key.kind === "bot" ? <span className="badge">{m.portal_key_bot()}</span> : null}
+                          <code className="key-prefix">{key.prefix}…</code>
+                        </div>
+                        <p className="meta">
+                          {channel ? `${channel.name} · ${channel.ratio}x` : m.portal_no_channel()} · {m.portal_created({ time: formatDateTime(key.createdAt) })}
+                        </p>
+                      </div>
+                      {!editable ? (
+                        key.managed ? (
+                          <span className="key-managed-label">{m.portal_key_managed()}</span>
+                        ) : (
+                          <>
+                            <span className="key-managed-label key-managed-label--with-actions">{m.portal_key_managed()}</span>
+                            <div className="row-actions key-row-actions">
+                              <button className="danger" type="button" onClick={() => setConfirm(key)}>
+                                {m.action_revoke()}
+                              </button>
+                            </div>
+                          </>
+                        )
+                      ) : (
+                        <>
+                          <dl className="key-budget-summary">
+                            {displayVals.map((val, index) => {
+                              const flag = index === 3 ? statusFlag : null;
+                              const fallbackText = index === 0 ? m.portal_budget_state_free() : "—";
+                              const numClass = val
+                                ? `key-money-num${val.length > 8 ? " key-money-num--long" : ""}${val.length > 18 ? " key-money-num--xlong" : ""}`
+                                : "";
+                              return (
+                                <div className="key-money" key={metricLabels[index]}>
+                                  <dt>{metricLabels[index]}</dt>
+                                  <dd aria-label={`${metricLabels[index]} ${val ?? fallbackText}${flag ? ` ${flag}` : ""}`}>
+                                    {val !== null ? (
+                                      <span className={numClass}>{val}</span>
+                                    ) : (
+                                      <span className="key-money-neutral">{fallbackText}</span>
+                                    )}
+                                    {flag ? (
+                                      <small className={`key-money-status ${state === "held" ? "budget-tone-warn" : "budget-tone-danger"}`}>
+                                        {flag}
+                                      </small>
+                                    ) : null}
+                                  </dd>
+                                </div>
+                              );
+                            })}
+                          </dl>
+                          <div className="row-actions key-row-actions">
+                            <button type="button" onClick={() => setEditingBudget(key)}>
+                              {nums.limit === null ? m.portal_budget_action_set() : m.portal_budget_action_edit()}
+                            </button>
+                            <button className="danger" type="button" onClick={() => setConfirm(key)}>
+                              {m.action_revoke()}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </article>
+                  );
+                })}
+              </>
+            ) : (
+              <div className="key-empty" role="status">
+                <h2>{keys.length > 0 ? m.portal_keys_no_match_title() : m.portal_keys_empty()}</h2>
+                <p className="meta">{keys.length > 0 ? m.portal_keys_no_match_body() : m.portal_keys_empty_body()}</p>
+                {keys.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery("");
+                      setStatusFilter("");
+                    }}
+                  >
+                    {m.portal_keys_clear_filters()}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={!channels?.length}
+                    onClick={() => setCreating(true)}
+                  >
+                    {m.action_create_key()}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : null}
       <section className="panel portal-access">
         <div className="portal-access-models">
           <h2>{m.edit_portal_channels()}</h2>
@@ -744,10 +943,28 @@ function KeysPanel({ onNotice }: { onNotice: NoticeFn }) {
       {creating && channels ? (
         <CreateKey channels={channels} defaultChannelId={channelId} onCancel={() => setCreating(false)} onSaved={(key, secret) => {
           setKeys((current) => [key, ...(current ?? [])]);
-          setReceipt({ name: key.name, secret, channel: channels.find((channel) => channel.id === key.channelId) });
+          setQuery("");
+          setStatusFilter("");
+          setReceipt({ apiKey: key, secret, channel: channels.find((channel) => channel.id === key.channelId) });
           onNotice(m.edit_portal_key_created());
         }} />
       ) : null}
+      {editingBudget ? (
+        <EditKeyBudgetDialog
+          apiKey={editingBudget}
+          onCancel={() => setEditingBudget(null)}
+          onSaved={(updated) => {
+            setKeys((current) => current?.map((item) => (item.id === updated.id ? updated : item)) ?? null);
+            const nums = keyBudgetNumbers(updated);
+            onNotice(
+              nums.limit === null
+                ? m.portal_budget_toast_removed()
+                : m.portal_budget_toast_saved({ amount: formatDollars(nums.available ?? 0n) }),
+            );
+          }}
+        />
+      ) : null}
+      {helpOpen ? <BudgetHelpModal onClose={() => setHelpOpen(false)} /> : null}
       {receipt && !creating ? <KeyReceipt {...receipt} onClose={() => setReceipt(null)} /> : null}
       {confirm ? (
         <ConfirmDialog
@@ -786,37 +1003,82 @@ function CreateKey({ channels, defaultChannelId, onSaved, onCancel }: {
 }) {
   const [name, setName] = useState("");
   const [channelId, setChannelId] = useState(defaultChannelId);
+  const [mode, setMode] = useState<BudgetMode>("free");
+  const [amount, setAmount] = useState("");
+  const [touched, setTouched] = useState(false);
+
+  const validation = mode === "limit" ? validateBudgetAmount(amount) : { nano: null, error: null };
+  const submitDisabled = !name.trim() || !channelId || Boolean(validation.error);
+
   return (
     <EditDialog
       title={m.action_create_key()}
       submitLabel={m.action_create_key()}
-      disabled={!name.trim() || !channelId}
+      disabled={submitDisabled}
       errorLabel={m.error_create}
       onCancel={onCancel}
       onSave={async () => {
+        if (mode === "limit") {
+          const checked = validateBudgetAmount(amount);
+          if (checked.error) {
+            setTouched(true);
+            return checked.error;
+          }
+        }
+        const payload: { name: string; channelId: string; budgetLimitUsd?: string } = { name, channelId };
+        if (mode === "limit") {
+          payload.budgetLimitUsd = amount.trim();
+        }
         const result = await api<{ apiKey: ClientApiKey; secret: string }>("/api/portal/keys", {
-          method: "POST", body: JSON.stringify({ name, channelId }),
+          method: "POST",
+          body: JSON.stringify(payload),
         });
         onSaved(result.apiKey, result.secret);
       }}
     >
-      <label>{m.label_key_name()}<input value={name} onChange={(event) => setName(event.target.value)} required /></label>
+      <label>{m.label_key_name()}<input value={name} onChange={(event) => setName(event.target.value)} maxLength={100} required /></label>
       <label>
         {m.label_channel()}
         <select value={channelId} onChange={(event) => setChannelId(event.target.value)} required>
           {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name} · {channel.ratio}x</option>)}
         </select>
       </label>
+      <BudgetFields
+        mode={mode}
+        amount={amount}
+        touched={touched}
+        existingKey={null}
+        onModeChange={(nextMode) => {
+          setMode(nextMode);
+          setTouched(false);
+        }}
+        onAmountChange={(value) => {
+          setAmount(value);
+          setTouched(true);
+        }}
+        onAmountBlur={() => {
+          if (mode === "limit") setTouched(true);
+        }}
+      />
     </EditDialog>
   );
 }
 
-function KeyReceipt({ name, secret, channel, onClose }: { name: string; secret: string; channel?: PortalChannel; onClose: () => void }) {
+function KeyReceipt({ apiKey, secret, channel, onClose }: { apiKey: ClientApiKey; secret: string; channel?: PortalChannel; onClose: () => void }) {
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
+  const nums = keyBudgetNumbers(apiKey);
+  const budgetSummary =
+    nums.limit === null
+      ? m.portal_budget_state_free()
+      : m.portal_budget_receipt_limit({ amount: formatDollars(nums.limit) });
   return (
     <Modal title={m.edit_portal_key_created()} onCancel={onClose}>
+      <p className="meta">
+        {apiKey.name}
+        {channel ? ` · ${channel.name} · ${channel.ratio}x` : ""} · {budgetSummary}
+      </p>
       <p>{m.portal_copy_once()}</p>
-      <ParaglideMessage message={m.portal_copy_secret} inputs={{ name, secret }} markup={{ code: ({ children }) => <code>{children}</code> }} />
+      <ParaglideMessage message={m.portal_copy_secret} inputs={{ name: apiKey.name, secret }} markup={{ code: ({ children }) => <code>{children}</code> }} />
       {copyStatus ? <p className="meta" role="status">{copyStatus === "copied" ? m.portal_copied() : m.error_copy()}</p> : null}
       <div className="row-actions">
         <button type="button" className="primary" onClick={() => {

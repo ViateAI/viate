@@ -26,7 +26,15 @@ import {
   type ChannelModelRule,
 } from "./channels.js";
 import { formatCents } from "./epay.js";
-import { asNano, chargeNano, formatUsd, parseRateUsdToNano, parseUsdToNano, sqlInteger } from "./money.js";
+import {
+  asNano,
+  chargeNano,
+  formatUsd,
+  parsePositiveUsdToNano,
+  parseRateUsdToNano,
+  parseUsdToNano,
+  sqlInteger,
+} from "./money.js";
 import type { ContextPriceTier } from "./model-prices.js";
 import type { SessionRecord } from "./sessions.js";
 
@@ -267,6 +275,11 @@ export type StoredApiKey = {
   kind: "client" | "bot";
   externalRef: string | null;
   ownerClientId: string | null;
+  budgetLimitUsd: string | null;
+  budgetSpentUsd: string;
+  budgetReservedUsd: string;
+  budgetAvailableUsd: string | null;
+  budgetTrackedSince: string | null;
 };
 
 export type OAuthClient = {
@@ -498,6 +511,10 @@ type ApiKeyRow = {
   kind: string | null;
   external_ref: string | null;
   owner_client_id: string | null;
+  budget_limit_nano: number | bigint | null;
+  budget_spent_nano: number | bigint | null;
+  budget_tracked_since: string | null;
+  budget_reserved_nano?: number | bigint | null;
 };
 
 type OAuthClientRow = {
@@ -767,6 +784,7 @@ export class AdminStore {
     migrateUsers(db);
     migrateAdminGrants(db);
     migrateWebSessions(db);
+    migrateApiKeyBudgets(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS user_balance_holds (
         request_id TEXT PRIMARY KEY,
@@ -2052,15 +2070,40 @@ export class AdminStore {
   }
 
   listApiKeys(userId?: string): StoredApiKey[] {
-    const rows = (
+    const stmt =
       userId === undefined
-        ? this.db.prepare("SELECT * FROM api_keys ORDER BY created_at DESC, id").all()
-        : this.db.prepare("SELECT * FROM api_keys WHERE user_id = ? ORDER BY created_at DESC, id").all(userId)
-    ) as ApiKeyRow[];
+        ? this.db.prepare(
+            `SELECT k.*, COALESCE(h.reserved_nano, 0) AS budget_reserved_nano
+             FROM api_keys k
+             LEFT JOIN (
+               SELECT api_key_id, SUM(hold_nano) AS reserved_nano
+               FROM api_key_budget_holds
+               GROUP BY api_key_id
+             ) h ON h.api_key_id = k.id
+             ORDER BY k.created_at DESC, k.id`,
+          )
+        : this.db.prepare(
+            `SELECT k.*, COALESCE(h.reserved_nano, 0) AS budget_reserved_nano
+             FROM api_keys k
+             LEFT JOIN (
+               SELECT api_key_id, SUM(hold_nano) AS reserved_nano
+               FROM api_key_budget_holds
+               GROUP BY api_key_id
+             ) h ON h.api_key_id = k.id
+             WHERE k.user_id = ?
+             ORDER BY k.created_at DESC, k.id`,
+          );
+    stmt.setReadBigInts(true);
+    const rows = (userId === undefined ? stmt.all() : stmt.all(userId)) as ApiKeyRow[];
     return rows.map((row) => this.toApiKey(row));
   }
 
-  createApiKey(name: string, userId: string, channelId?: string | null): CreatedApiKey {
+  createApiKey(
+    name: string,
+    userId: string,
+    channelId?: string | null,
+    options?: { budgetLimitUsd?: string | null },
+  ): CreatedApiKey {
     const trimmed = name.trim();
     if (!trimmed) {
       throw Object.assign(new Error("name is required"), { statusCode: 400 });
@@ -2080,13 +2123,19 @@ export class AdminStore {
     if (boundChannel && !this.userHasChannel(ownerId, boundChannel)) {
       throw Object.assign(new Error("channel not available"), { statusCode: 400 });
     }
+    const rawBudget = options?.budgetLimitUsd;
+    const limitNano = rawBudget === undefined || rawBudget === null ? null : parsePositiveUsdToNano(rawBudget);
     const secret = `viate_${crypto.randomUUID().replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "")}`;
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
+    const trackedSince = limitNano === null ? null : createdAt;
     const prefix = secret.slice(0, 12);
     this.db
       .prepare(
-        "INSERT INTO api_keys (id, name, prefix, key_hash, created_at, user_id, channel_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        `INSERT INTO api_keys (
+          id, name, prefix, key_hash, created_at, user_id, channel_id,
+          budget_limit_nano, budget_spent_nano, budget_tracked_since
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       )
       .run(
         id,
@@ -2096,7 +2145,10 @@ export class AdminStore {
         createdAt,
         ownerId,
         boundChannel,
+        limitNano === null ? null : sqlInteger(limitNano),
+        trackedSince,
       );
+    const limitUsd = limitNano === null ? null : formatUsd(limitNano);
     return {
       apiKey: {
         id,
@@ -2108,25 +2160,96 @@ export class AdminStore {
         kind: "client",
         externalRef: null,
         ownerClientId: null,
+        budgetLimitUsd: limitUsd,
+        budgetSpentUsd: formatUsd(0n),
+        budgetReservedUsd: formatUsd(0n),
+        budgetAvailableUsd: limitUsd,
+        budgetTrackedSince: trackedSince,
       },
       secret,
     };
+  }
+
+  updateApiKeyBudget(id: string, userId: string, budgetLimitUsd: string | null): StoredApiKey {
+    const ownerId = userId.trim();
+    const limitNano = budgetLimitUsd === null ? null : parsePositiveUsdToNano(budgetLimitUsd);
+    const now = new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const lookup = this.db.prepare("SELECT * FROM api_keys WHERE id = ? AND user_id = ?");
+      lookup.setReadBigInts(true);
+      const existing = lookup.get(id, ownerId) as ApiKeyRow | undefined;
+      if (!existing) {
+        this.db.exec("ROLLBACK");
+        throw Object.assign(new Error("api key not found"), { statusCode: 404 });
+      }
+      if (existing.owner_client_id !== null || existing.kind === "bot") {
+        this.db.exec("ROLLBACK");
+        throw Object.assign(new Error("managed key"), { statusCode: 403 });
+      }
+      if (limitNano === null) {
+        this.db.prepare("UPDATE api_keys SET budget_limit_nano = NULL WHERE id = ?").run(id);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE api_keys
+             SET budget_limit_nano = ?,
+                 budget_tracked_since = COALESCE(budget_tracked_since, ?)
+             WHERE id = ?`,
+          )
+          .run(sqlInteger(limitNano), now, id);
+      }
+      const freshStmt = this.db.prepare(
+        `SELECT k.*, COALESCE(h.reserved_nano, 0) AS budget_reserved_nano
+         FROM api_keys k
+         LEFT JOIN (
+           SELECT api_key_id, SUM(hold_nano) AS reserved_nano
+           FROM api_key_budget_holds
+           GROUP BY api_key_id
+         ) h ON h.api_key_id = k.id
+         WHERE k.id = ?`,
+      );
+      freshStmt.setReadBigInts(true);
+      const updated = freshStmt.get(id) as ApiKeyRow;
+      this.db.exec("COMMIT");
+      return this.toApiKey(updated);
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Already rolled back.
+      }
+      throw error;
+    }
   }
 
   verifyApiKey(secret: string | undefined): StoredApiKey | null {
     if (!secret) {
       return null;
     }
-    const row = this.db.prepare("SELECT * FROM api_keys WHERE key_hash = ?").get(this.secretHash(secret)) as
-      | ApiKeyRow
-      | undefined;
+    const stmt = this.db.prepare("SELECT * FROM api_keys WHERE key_hash = ?");
+    stmt.setReadBigInts(true);
+    const row = stmt.get(this.secretHash(secret)) as ApiKeyRow | undefined;
     return row ? this.toApiKey(row) : null;
   }
 
   deleteApiKey(id: string): void {
-    const result = this.db.prepare("DELETE FROM api_keys WHERE id = ?").run(id);
-    if (result.changes === 0) {
-      throw Object.assign(new Error("api key not found"), { statusCode: 404 });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare("DELETE FROM api_keys WHERE id = ?").run(id);
+      if (result.changes === 0) {
+        this.db.exec("ROLLBACK");
+        throw Object.assign(new Error("api key not found"), { statusCode: 404 });
+      }
+      this.db.prepare("DELETE FROM api_key_budget_holds WHERE api_key_id = ?").run(id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Already rolled back.
+      }
+      throw error;
     }
   }
 
@@ -2191,26 +2314,53 @@ export class AdminStore {
   }
 
   listOwnedApiKeys(ownerClientId: string, kind?: "client" | "bot"): StoredApiKey[] {
-    const rows = (
-      kind
-        ? this.db
-            .prepare(
-              "SELECT * FROM api_keys WHERE owner_client_id = ? AND kind = ? ORDER BY created_at DESC, id DESC",
-            )
-            .all(ownerClientId, kind)
-        : this.db
-            .prepare("SELECT * FROM api_keys WHERE owner_client_id = ? ORDER BY created_at DESC, id DESC")
-            .all(ownerClientId)
-    ) as ApiKeyRow[];
+    const stmt = kind
+      ? this.db.prepare(
+          `SELECT k.*, COALESCE(h.reserved_nano, 0) AS budget_reserved_nano
+           FROM api_keys k
+           LEFT JOIN (
+             SELECT api_key_id, SUM(hold_nano) AS reserved_nano
+             FROM api_key_budget_holds
+             GROUP BY api_key_id
+           ) h ON h.api_key_id = k.id
+           WHERE k.owner_client_id = ? AND k.kind = ?
+           ORDER BY k.created_at DESC, k.id DESC`,
+        )
+      : this.db.prepare(
+          `SELECT k.*, COALESCE(h.reserved_nano, 0) AS budget_reserved_nano
+           FROM api_keys k
+           LEFT JOIN (
+             SELECT api_key_id, SUM(hold_nano) AS reserved_nano
+             FROM api_key_budget_holds
+             GROUP BY api_key_id
+           ) h ON h.api_key_id = k.id
+           WHERE k.owner_client_id = ?
+           ORDER BY k.created_at DESC, k.id DESC`,
+        );
+    stmt.setReadBigInts(true);
+    const rows = (kind ? stmt.all(ownerClientId, kind) : stmt.all(ownerClientId)) as ApiKeyRow[];
     return rows.map((row) => this.toApiKey(row));
   }
 
   deleteOwnedApiKey(id: string, ownerClientId: string): void {
-    const result = this.db
-      .prepare("DELETE FROM api_keys WHERE id = ? AND owner_client_id = ?")
-      .run(id, ownerClientId);
-    if (result.changes === 0) {
-      throw Object.assign(new Error("api key not found"), { statusCode: 404 });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db
+        .prepare("DELETE FROM api_keys WHERE id = ? AND owner_client_id = ?")
+        .run(id, ownerClientId);
+      if (result.changes === 0) {
+        this.db.exec("ROLLBACK");
+        throw Object.assign(new Error("api key not found"), { statusCode: 404 });
+      }
+      this.db.prepare("DELETE FROM api_key_budget_holds WHERE api_key_id = ?").run(id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Already rolled back.
+      }
+      throw error;
     }
   }
 
@@ -3138,15 +3288,16 @@ export class AdminStore {
   admitUser(
     userId: string,
     maxInflight = 20,
-    reservation?: { requestId: string; holdNano: number },
+    reservation?: { requestId: string; holdNano: number; apiKeyId?: string },
   ): void {
     const limit = Number.isInteger(maxInflight) && maxInflight > 0 ? maxInflight : 20;
     const holdNano =
       reservation && Number.isSafeInteger(reservation.holdNano) && reservation.holdNano > 0
         ? reservation.holdNano
         : 0;
+    const apiKeyId = reservation?.apiKeyId?.trim() || null;
     const now = new Date().toISOString();
-    if (!reservation || holdNano <= 0) {
+    if (!apiKeyId && (!reservation || holdNano <= 0)) {
       const result = this.db
         .prepare(
           `UPDATE users SET inflight = inflight + 1, updated_at = ?
@@ -3159,26 +3310,82 @@ export class AdminStore {
       this.throwAdmitDenied(userId, limit);
     }
     this.db.exec("BEGIN IMMEDIATE");
-    let admitted = false;
+    let denied: "user" | "invalid_key" | "key_budget" | null = null;
     try {
-      const result = this.db
-        .prepare(
-          `UPDATE users
-           SET inflight = inflight + 1, balance_nano = balance_nano - ?, updated_at = ?
-           WHERE id = ? AND status = 'active' AND balance_nano > 0 AND balance_nano >= ? AND inflight < ?`,
-        )
-        .run(holdNano, now, userId, holdNano, limit);
+      const result =
+        holdNano > 0
+          ? this.db
+              .prepare(
+                `UPDATE users
+                 SET inflight = inflight + 1, balance_nano = balance_nano - ?, updated_at = ?
+                 WHERE id = ? AND status = 'active' AND balance_nano > 0 AND balance_nano >= ? AND inflight < ?`,
+              )
+              .run(holdNano, now, userId, holdNano, limit)
+          : this.db
+              .prepare(
+                `UPDATE users
+                 SET inflight = inflight + 1, updated_at = ?
+                 WHERE id = ? AND status = 'active' AND balance_nano > 0 AND inflight < ?`,
+              )
+              .run(now, userId, limit);
       if (Number(result.changes) === 0) {
+        denied = "user";
         this.db.exec("ROLLBACK");
       } else {
-        this.db
-          .prepare(
-            `INSERT INTO user_balance_holds (request_id, user_id, hold_nano, created_at)
-             VALUES (?, ?, ?, ?)`,
-          )
-          .run(reservation.requestId, userId, holdNano, now);
-        this.db.exec("COMMIT");
-        admitted = true;
+        let keyTracked = false;
+        if (apiKeyId) {
+          const keyStmt = this.db.prepare(
+            `SELECT user_id, budget_limit_nano, budget_spent_nano, budget_tracked_since
+             FROM api_keys WHERE id = ?`,
+          );
+          keyStmt.setReadBigInts(true);
+          const keyRow = keyStmt.get(apiKeyId) as
+            | {
+                user_id: string | null;
+                budget_limit_nano: number | bigint | null;
+                budget_spent_nano: number | bigint | null;
+                budget_tracked_since: string | null;
+              }
+            | undefined;
+          if (!keyRow || keyRow.user_id !== userId) {
+            denied = "invalid_key";
+            this.db.exec("ROLLBACK");
+          } else {
+            keyTracked = keyRow.budget_tracked_since !== null;
+            if (keyRow.budget_limit_nano !== null) {
+              const holdStmt = this.db.prepare(
+                "SELECT COALESCE(SUM(hold_nano), 0) AS reserved_nano FROM api_key_budget_holds WHERE api_key_id = ?",
+              );
+              holdStmt.setReadBigInts(true);
+              const holdRow = holdStmt.get(apiKeyId) as { reserved_nano: number | bigint | null };
+              const availableNano =
+                asNano(keyRow.budget_limit_nano) - asNano(keyRow.budget_spent_nano) - asNano(holdRow.reserved_nano);
+              if (availableNano <= 0n || availableNano < BigInt(holdNano)) {
+                denied = "key_budget";
+                this.db.exec("ROLLBACK");
+              }
+            }
+          }
+        }
+        if (!denied) {
+          if (reservation && holdNano > 0) {
+            this.db
+              .prepare(
+                `INSERT INTO user_balance_holds (request_id, user_id, hold_nano, created_at)
+                 VALUES (?, ?, ?, ?)`,
+              )
+              .run(reservation.requestId, userId, holdNano, now);
+          }
+          if (apiKeyId && reservation && keyTracked) {
+            this.db
+              .prepare(
+                `INSERT INTO api_key_budget_holds (request_id, api_key_id, hold_nano, created_at)
+                 VALUES (?, ?, ?, ?)`,
+              )
+              .run(reservation.requestId, apiKeyId, holdNano, now);
+          }
+          this.db.exec("COMMIT");
+        }
       }
     } catch (error) {
       try {
@@ -3188,8 +3395,14 @@ export class AdminStore {
       }
       throw error;
     }
-    if (!admitted) {
+    if (denied === "user") {
       this.throwAdmitDenied(userId, limit);
+    }
+    if (denied === "invalid_key") {
+      throw Object.assign(new Error("invalid api key"), { statusCode: 401 });
+    }
+    if (denied === "key_budget") {
+      throw Object.assign(new Error("insufficient api key budget"), { statusCode: 402 });
     }
   }
 
@@ -3239,6 +3452,17 @@ export class AdminStore {
         .get(input.requestId) as { hold_nano: number | bigint } | undefined;
       if (holdRow) {
         this.db.prepare("DELETE FROM user_balance_holds WHERE request_id = ?").run(input.requestId);
+      }
+      const keyHoldRow = this.db
+        .prepare("SELECT api_key_id FROM api_key_budget_holds WHERE request_id = ?")
+        .get(input.requestId) as { api_key_id: string } | undefined;
+      if (keyHoldRow) {
+        this.db.prepare("DELETE FROM api_key_budget_holds WHERE request_id = ?").run(input.requestId);
+        if (charge > 0n) {
+          this.db
+            .prepare("UPDATE api_keys SET budget_spent_nano = budget_spent_nano + ? WHERE id = ?")
+            .run(sqlInteger(charge), keyHoldRow.api_key_id);
+        }
       }
       const delta = charge - (holdRow ? asNano(holdRow.hold_nano) : 0n);
       this.db
@@ -3964,6 +4188,12 @@ export class AdminStore {
   }
 
   private toApiKey(row: ApiKeyRow): StoredApiKey {
+    const limitNano =
+      row.budget_limit_nano === null || row.budget_limit_nano === undefined ? null : asNano(row.budget_limit_nano);
+    const spentNano = asNano(row.budget_spent_nano);
+    const reservedNano = asNano(row.budget_reserved_nano);
+    const availableNano =
+      limitNano === null ? null : limitNano > spentNano + reservedNano ? limitNano - spentNano - reservedNano : 0n;
     return {
       id: row.id,
       name: row.name,
@@ -3974,6 +4204,11 @@ export class AdminStore {
       kind: row.kind === "bot" ? "bot" : "client",
       externalRef: row.external_ref ?? null,
       ownerClientId: row.owner_client_id ?? null,
+      budgetLimitUsd: limitNano === null ? null : formatUsd(limitNano),
+      budgetSpentUsd: formatUsd(spentNano),
+      budgetReservedUsd: formatUsd(reservedNano),
+      budgetAvailableUsd: availableNano === null ? null : formatUsd(availableNano),
+      budgetTrackedSince: row.budget_tracked_since ?? null,
     };
   }
 
@@ -4355,6 +4590,7 @@ function releaseOutstandingHolds(db: DatabaseSync): void {
         SELECT COALESCE(SUM(hold_nano), 0) FROM user_balance_holds WHERE user_id = users.id
       );
       DELETE FROM user_balance_holds;
+      DELETE FROM api_key_budget_holds;
       UPDATE users SET inflight = 0;
     `);
     db.exec("COMMIT");
@@ -4362,6 +4598,29 @@ function releaseOutstandingHolds(db: DatabaseSync): void {
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+function migrateApiKeyBudgets(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(api_keys)").all() as Array<{ name: string }>;
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has("budget_limit_nano")) {
+    db.exec("ALTER TABLE api_keys ADD COLUMN budget_limit_nano INTEGER");
+  }
+  if (!names.has("budget_spent_nano")) {
+    db.exec("ALTER TABLE api_keys ADD COLUMN budget_spent_nano INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!names.has("budget_tracked_since")) {
+    db.exec("ALTER TABLE api_keys ADD COLUMN budget_tracked_since TEXT");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS api_key_budget_holds (
+      request_id TEXT PRIMARY KEY,
+      api_key_id TEXT NOT NULL,
+      hold_nano INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS api_key_budget_holds_key ON api_key_budget_holds(api_key_id);
+  `);
 }
 
 function migrateWebSessions(db: DatabaseSync): void {

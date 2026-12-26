@@ -375,7 +375,7 @@ async function dispatch(
     }
     if (billUserId && options.store) {
       billRequestId = requestId;
-      let reservation: { requestId: string; holdNano: number } | undefined;
+      let holdNano = 0;
       if (billedRates) {
         const estimatedInput = estimateInputTokens(request.body);
         const rates = selectContextPrice(billedRates, estimatedInput);
@@ -392,13 +392,14 @@ async function dispatch(
         );
         const maxHold = BigInt(Number.MAX_SAFE_INTEGER);
         if (hold > 0n) {
-          reservation = {
-            requestId: billRequestId,
-            holdNano: hold > maxHold ? Number.MAX_SAFE_INTEGER : Number(hold),
-          };
+          holdNano = hold > maxHold ? Number.MAX_SAFE_INTEGER : Number(hold);
         }
       }
-      options.store.admitUser(billUserId, options.userMaxInflight ?? 20, reservation);
+      options.store.admitUser(billUserId, options.userMaxInflight ?? 20, {
+        requestId: billRequestId,
+        holdNano,
+        apiKeyId: apiKey.id,
+      });
       admitted = true;
     }
     const routed = await dispatchRouted(

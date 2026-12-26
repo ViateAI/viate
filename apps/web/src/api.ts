@@ -208,6 +208,11 @@ export type ClientApiKey = {
   kind?: "client" | "bot";
   externalRef?: string | null;
   managed?: boolean;
+  budgetLimitUsd?: string | null;
+  budgetSpentUsd?: string;
+  budgetReservedUsd?: string;
+  budgetAvailableUsd?: string | null;
+  budgetTrackedSince?: string | null;
 };
 
 export type ChannelRule =

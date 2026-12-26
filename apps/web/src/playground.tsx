@@ -1,7 +1,9 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { api, currentCsrf, isApiError, type ClientApiKey } from "./api";
+import { api, currentCsrf, isApiError, type ClientApiKey, type GatewayUser } from "./api";
 import { formatCount } from "./format";
+import { EditKeyBudgetDialog, formatDollars, isBudgetEditable, keyBudgetNumbers } from "./key-budget";
 import { m } from "./paraglide/messages.js";
+import type { NoticeFn } from "./toast";
 
 type PlayModel = { id: string; name?: string };
 
@@ -16,7 +18,13 @@ type Exchange = {
   error: string | null;
 };
 
-export function PlaygroundPage() {
+export function PlaygroundPage({
+  onNotice,
+  onUser,
+}: {
+  onNotice?: NoticeFn;
+  onUser?: (user: GatewayUser) => void;
+} = {}) {
   const hintId = useId();
   const [keys, setKeys] = useState<ClientApiKey[] | null>(null);
   const [keysError, setKeysError] = useState<string | null>(null);
@@ -30,6 +38,18 @@ export function PlaygroundPage() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [exchange, setExchange] = useState<Exchange | null>(null);
   const [sending, setSending] = useState(false);
+  const [editingBudget, setEditingBudget] = useState<ClientApiKey | null>(null);
+
+  function refreshKeysAndBalance() {
+    api<{ apiKeys: ClientApiKey[] }>("/api/portal/keys")
+      .then((result) => setKeys(result.apiKeys))
+      .catch(() => undefined);
+    if (onUser) {
+      api<{ user: GatewayUser }>("/api/portal/usage")
+        .then((result) => onUser(result.user))
+        .catch(() => undefined);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -81,6 +101,9 @@ export function PlaygroundPage() {
   }, [keyId]);
 
   const noKeys = keys !== null && keys.length === 0;
+  const selectedKey = keys?.find((item) => item.id === keyId) ?? null;
+  const selectedKeyBudget = selectedKey ? keyBudgetNumbers(selectedKey) : null;
+  const isKeyBudgetError = exchange?.status === 402 && exchange.error === "insufficient api key budget";
   const needsModel = Boolean(keyId) && !modelsLoading && !modelsError && !modelId;
   const sendDisabled = sending || noKeys || !keyId || !modelId || !draft.text.trim() || modelsLoading;
 
@@ -133,6 +156,7 @@ export function PlaygroundPage() {
       });
     } finally {
       setSending(false);
+      refreshKeysAndBalance();
     }
   }
 
@@ -151,18 +175,33 @@ export function PlaygroundPage() {
           {m.portal_playground_key()}
           <select
             value={keyId}
-            onChange={(event) => setKeyId(event.target.value)}
+            onChange={(event) => {
+              setKeyId(event.target.value);
+              setExchange(null);
+            }}
             disabled={keys === null || noKeys}
           >
             {keys === null ? <option value="">{m.portal_playground_loading_keys()}</option> : null}
             {noKeys ? <option value="">{m.portal_playground_select_key()}</option> : null}
             {keys?.map((key) => (
               <option key={key.id} value={key.id}>
-                {key.name} · {key.prefix}{key.kind === "bot" ? ` · ${m.portal_playground_bot()}` : ""}
+                {key.name} · {key.prefix}…{key.kind === "bot" ? ` · ${m.portal_playground_bot()}` : ""}
               </option>
             ))}
           </select>
         </label>
+        {selectedKey && selectedKeyBudget ? (
+          <p className="meta playground-budget-meta">
+            {!isBudgetEditable(selectedKey)
+              ? m.portal_key_managed()
+              : selectedKeyBudget.limit === null
+                ? m.portal_budget_state_free()
+                : m.portal_playground_budget_summary({
+                    available: formatDollars(selectedKeyBudget.available ?? 0n),
+                    reserved: formatDollars(selectedKeyBudget.reserved),
+                  })}
+          </p>
+        ) : null}
         <label>
           {m.portal_playground_model()}
           <select
@@ -235,9 +274,23 @@ export function PlaygroundPage() {
           </ol>
         ) : null}
         {exchange?.error ? (
-          <p className="banner error" role="alert">
-            {exchange.status === null ? exchange.error : `${exchange.status} · ${exchange.error}`}
-          </p>
+          <div className="playground-error-block" role="alert">
+            <p className="banner error">
+              {exchange.status === null ? exchange.error : `${exchange.status} · ${exchange.error}`}
+            </p>
+            {isKeyBudgetError ? (
+              <div className="playground-budget-recover">
+                <p className="meta">{m.portal_playground_budget_exhausted_hint()}</p>
+                {selectedKey && isBudgetEditable(selectedKey) ? (
+                  <div className="playground-actions">
+                    <button type="button" onClick={() => setEditingBudget(selectedKey)}>
+                      {m.portal_playground_manage_budget()}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         ) : null}
         {exchange && exchange.status !== null ? (
           <>
@@ -273,6 +326,24 @@ export function PlaygroundPage() {
           </>
         ) : null}
       </section>
+      {editingBudget ? (
+        <EditKeyBudgetDialog
+          apiKey={editingBudget}
+          onCancel={() => setEditingBudget(null)}
+          onSaved={(updated) => {
+            setKeys((current) => current?.map((item) => (item.id === updated.id ? updated : item)) ?? null);
+            setExchange((current) =>
+              current?.status === 402 && current.error === "insufficient api key budget" ? null : current,
+            );
+            const nums = keyBudgetNumbers(updated);
+            onNotice?.(
+              nums.limit === null
+                ? m.portal_budget_toast_removed()
+                : m.portal_budget_toast_saved({ amount: formatDollars(nums.available ?? 0n) }),
+            );
+          }}
+        />
+      ) : null}
     </div>
   );
 }

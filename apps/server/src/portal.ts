@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ResolvedChatDispatch } from "./chat.js";
 import { authError, verifyWebWrite, type WebAuth } from "./web-auth.js";
-import type { AdminStore, GatewayUser } from "./store.js";
+import type { AdminStore, GatewayUser, StoredApiKey } from "./store.js";
 
 export type PortalRouteOptions = {
   store: AdminStore;
@@ -42,19 +42,7 @@ export async function registerPortalRoutes(app: FastifyInstance, options: Portal
   app.get("/api/portal/keys", async (request) => {
     const user = (request as PortalRequest).portalUser;
     return {
-      apiKeys: user
-        ? options.store.listApiKeys(user.id).map((key) => ({
-            id: key.id,
-            name: key.name,
-            prefix: key.prefix,
-            createdAt: key.createdAt,
-            userId: key.userId,
-            channelId: key.channelId,
-            kind: key.kind,
-            externalRef: key.externalRef,
-            managed: key.ownerClientId !== null,
-          }))
-        : [],
+      apiKeys: user ? options.store.listApiKeys(user.id).map(toPortalApiKey) : [],
     };
   });
 
@@ -69,8 +57,44 @@ export async function registerPortalRoutes(app: FastifyInstance, options: Portal
     if (!channelId.trim()) {
       return reply.code(400).send({ error: { message: "channelId is required", type: "viate_error" } });
     }
+    let budgetLimitUsd: string | null = null;
+    if (body.budgetLimitUsd !== undefined && body.budgetLimitUsd !== null) {
+      if (typeof body.budgetLimitUsd !== "string") {
+        return reply
+          .code(400)
+          .send({ error: { message: "budget must be a positive decimal USD amount", type: "viate_error" } });
+      }
+      budgetLimitUsd = body.budgetLimitUsd;
+    }
     try {
-      return options.store.createApiKey(name, user.id, channelId);
+      const created = options.store.createApiKey(name, user.id, channelId, { budgetLimitUsd });
+      return {
+        apiKey: toPortalApiKey(created.apiKey),
+        secret: created.secret,
+      };
+    } catch (error) {
+      return sendStoreError(reply, error);
+    }
+  });
+
+  app.patch("/api/portal/keys/:id", async (request, reply) => {
+    const user = (request as PortalRequest).portalUser;
+    if (!user) {
+      return reply.code(401).send({ error: { message: "unauthorized", type: "viate_error" } });
+    }
+    const { id } = request.params as { id: string };
+    const body = asRecord(request.body);
+    if (!Object.prototype.hasOwnProperty.call(body, "budgetLimitUsd")) {
+      return reply.code(400).send({ error: { message: "budgetLimitUsd is required", type: "viate_error" } });
+    }
+    if (body.budgetLimitUsd !== null && typeof body.budgetLimitUsd !== "string") {
+      return reply
+        .code(400)
+        .send({ error: { message: "budget must be a positive decimal USD amount", type: "viate_error" } });
+    }
+    try {
+      const updated = options.store.updateApiKeyBudget(id, user.id, body.budgetLimitUsd);
+      return { apiKey: toPortalApiKey(updated) };
     } catch (error) {
       return sendStoreError(reply, error);
     }
@@ -181,6 +205,25 @@ export async function registerPortalRoutes(app: FastifyInstance, options: Portal
     request.body = { model, messages, stream: false };
     return options.dispatchChat(request, reply, "chatCompletions", key);
   });
+}
+
+function toPortalApiKey(key: StoredApiKey) {
+  return {
+    id: key.id,
+    name: key.name,
+    prefix: key.prefix,
+    createdAt: key.createdAt,
+    userId: key.userId,
+    channelId: key.channelId,
+    kind: key.kind,
+    externalRef: key.externalRef,
+    managed: key.ownerClientId !== null,
+    budgetLimitUsd: key.budgetLimitUsd,
+    budgetSpentUsd: key.budgetSpentUsd,
+    budgetReservedUsd: key.budgetReservedUsd,
+    budgetAvailableUsd: key.budgetAvailableUsd,
+    budgetTrackedSince: key.budgetTrackedSince,
+  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

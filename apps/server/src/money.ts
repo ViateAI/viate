@@ -63,6 +63,22 @@ export function parseRateUsdToNano(usd: string): bigint {
   return nano;
 }
 
+export function parsePositiveUsdToNano(usd: string): bigint {
+  const trimmed = usd.trim();
+  if (!RATE_TEXT.test(trimmed)) {
+    throw Object.assign(new Error("budget must be a positive decimal USD amount"), { statusCode: 400 });
+  }
+  const [whole, fraction = ""] = trimmed.split(".");
+  const nano = BigInt(whole ?? "0") * NANO_PER_USD + BigInt(fraction.padEnd(9, "0"));
+  if (nano <= 0n) {
+    throw Object.assign(new Error("budget must be a positive decimal USD amount"), { statusCode: 400 });
+  }
+  if (nano > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw Object.assign(new Error("budget amount is too large"), { statusCode: 400 });
+  }
+  return nano;
+}
+
 export function nanoPerMillionFromUsd(usdPerMillion: unknown): number | null {
   if (typeof usdPerMillion !== "number" || !Number.isFinite(usdPerMillion) || usdPerMillion < 0) {
     return null;

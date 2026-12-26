@@ -38,7 +38,7 @@ export function Modal({ title, onCancel, children }: {
 
 export function EditDialog({ title, target, description, submitLabel, disabled, errorLabel, extraAction, onCancel, onSave, children }: {
   title: string;
-  target?: string;
+  target?: ReactNode;
   description?: ReactNode;
   submitLabel: string;
   disabled?: boolean;
@@ -108,7 +108,7 @@ export function EditDialog({ title, target, description, submitLabel, disabled, 
 
   return (
     <Modal title={title} onCancel={requestClose}>
-      {target ? <p className="edit-target">{target}</p> : null}
+      {target ? <div className="edit-target">{target}</div> : null}
       {description ? <div className="meta">{description}</div> : null}
       <form
         className="form"
