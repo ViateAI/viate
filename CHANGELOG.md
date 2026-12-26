@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.2.0](https://github.com/ViateAI/viate/compare/v2.1.0...v2.2.0) (2026-12-26)
+
+
+### Features
+
+* **plugin-manager:** support installing and updating plugins from git repositories ([2218ea6](https://github.com/ViateAI/viate/commit/2218ea6e1249096fd9dea588413ea88b7694a639))
+* **sdk,server,web:** bind channels by provider and plugin upstream identity ([244ab82](https://github.com/ViateAI/viate/commit/244ab82ac9e4fd76d29654fea78b53a0878ff82f))
+* **server,web:** add cumulative USD budgets for portal API keys ([98bdbd4](https://github.com/ViateAI/viate/commit/98bdbd4bccdb69f3633952f9dedd7924e1a9b656))
+* **server,web:** add openai-embedding endpoint, synced model overrides, and vector log redaction ([3d524e8](https://github.com/ViateAI/viate/commit/3d524e82a83b2e6f207d070e6ea22d1852aade52))
+* **server:** persist web sessions in SQLite across restarts ([da83abd](https://github.com/ViateAI/viate/commit/da83abd50d425cb7fa8582e5627c5c926ff66fef))
+
+
+### Bug Fixes
+
+* **server,web:** fix in-place OAuth reauth polling and stop invalid quota refresh ([c41bfae](https://github.com/ViateAI/viate/commit/c41bfae643850b1fe1cb8b5766af63930a0efba2))
+
 ## [2.1.0](https://github.com/ViateAI/viate/compare/v2.0.0...v2.1.0) (2026-12-21)
 
 
